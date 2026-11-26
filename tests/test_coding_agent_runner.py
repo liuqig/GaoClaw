@@ -3,9 +3,10 @@ from __future__ import annotations
 import sys
 import io
 import json
+import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
@@ -20,6 +21,7 @@ class _FakeSession:
         self.session_id = "s1"
         self.messages = []
         self._listeners = []
+        self.cumulative_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "total_cost": 0.0}
         self.extension_commands = {
             "ext_ping": type(
                 "Cmd",
@@ -149,6 +151,58 @@ class CodingAgentRunnerDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("- e1", joined)
         self.assertIn("switched leaf", joined)
         self.assertIn("/ext_ping", joined)
+
+
+class _FakeTracer:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.flushed_with: list[str | Path | None] = []
+
+    def flush(self, path: str | Path | None = None) -> Path:
+        self.flushed_with.append(path)
+        return Path(path) if path is not None else self.path
+
+
+class CodingAgentRunnerTraceHintTests(unittest.IsolatedAsyncioTestCase):
+    async def test_print_mode_emits_trace_hint_after_cost_summary(self) -> None:
+        session = _FakeSession()
+        target = Path(tempfile.gettempdir()) / "gaoclaw-trace-hint.jsonl"
+        tracer = _FakeTracer(target)
+        session._tracer = tracer  # type: ignore[attr-defined]
+        outputs: list[str] = []
+
+        await run(
+            RunOptions(
+                mode="print",
+                session=session,
+                prompt="hi",
+                output=outputs.append,
+                show_cost=True,
+                trace_file=target,
+            )
+        )
+
+        self.assertEqual(tracer.flushed_with, [target])
+        self.assertTrue(outputs[-2].startswith("[cost]"))
+        self.assertIn("[trace] trace 已写入", outputs[-1])
+        self.assertIn(f"python -m coding_agent.trace_report --file {target}", outputs[-1])
+
+    async def test_print_mode_has_no_trace_hint_without_tracer(self) -> None:
+        session = _FakeSession()
+        outputs: list[str] = []
+
+        await run(RunOptions(mode="print", session=session, prompt="hi", output=outputs.append))
+
+        self.assertFalse(any("[trace]" in line for line in outputs))
+
+    async def test_trace_flush_failure_does_not_break_the_run(self) -> None:
+        session = _FakeSession()
+        session._tracer = Mock(flush=Mock(side_effect=OSError("disk full")))  # type: ignore[attr-defined]
+        outputs: list[str] = []
+
+        await run(RunOptions(mode="print", session=session, prompt="hi", output=outputs.append))
+
+        self.assertFalse(any("[trace]" in line for line in outputs))
 
 
 if __name__ == "__main__":

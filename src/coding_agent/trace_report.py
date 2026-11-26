@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
+from .console import ensure_utf8_stdout
 from .trace import Span, default_trace_file
 
 logger = logging.getLogger(__name__)
@@ -136,6 +137,7 @@ def load_spans(path: str | Path) -> list[Span]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    ensure_utf8_stdout()
     parser = argparse.ArgumentParser(prog="python -m coding_agent.trace_report", description="渲染 GaoClaw trace 树")
     parser.add_argument("--file", default=None, help="trace JSONL 路径，默认取 GAOCLAW_TRACE_FILE 或 ~/.gaoclaw/trace.jsonl")
     args = parser.parse_args(argv)

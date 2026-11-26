@@ -1,12 +1,14 @@
 """
-XingClaw ai 包公共导出。
+GaoClaw ai 包公共导出。
 """
 
 from .api_registry import ApiProvider, clear_api_providers, get_api_provider, register_api_provider
 from .env_api_keys import get_env_api_key
 from .event_stream import AssistantMessageEventStream
+from .model_catalog import get_routing_policy
 from .models import get_model, get_models, get_providers
 from .overflow import estimate_context_tokens, estimate_message_tokens, is_context_overflow, overflow_ratio
+from .router import ModelRouter, RoutingPolicy
 from .stream import complete, complete_simple, stream, stream_simple
 from .types import (
     Api,
@@ -60,7 +62,9 @@ __all__ = [
     "ImageContent",
     "Message",
     "Model",
+    "ModelRouter",
     "Provider",
+    "RoutingPolicy",
     "SimpleStreamOptions",
     "StopReason",
     "StreamOptions",
@@ -84,6 +88,7 @@ __all__ = [
     "get_model",
     "get_models",
     "get_providers",
+    "get_routing_policy",
     "register_api_provider",
     "register_builtin_api_providers",
     "reset_api_providers",

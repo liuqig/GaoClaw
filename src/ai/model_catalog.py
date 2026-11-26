@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 import yaml
 
+from .router import RoutingPolicy, split_model_ref
 from .types import Cost, Model
 
 # 显式指定配置文件路径的环境变量（便于多环境切换与测试）。
@@ -119,6 +120,8 @@ class ModelCatalog:
 
     models: dict[str, dict[str, Model]]
     source: str
+    routing: dict[str, RoutingPolicy] | None = None
+    default_policy: str | None = None
 
     def get_model(self, provider: str, model_id: str) -> Model:
         """获取单个模型，找不到抛 `ModelNotFoundError`（KeyError 子类）。"""
@@ -210,7 +213,101 @@ def _build_catalog(raw: Any, source: str) -> ModelCatalog:
             str(model_key): _build_model(provider, str(model_key), model_raw, source)
             for model_key, model_raw in models_raw.items()
         }
-    return ModelCatalog(models=models, source=source)
+    routing, default_policy = _build_routing(interpolated.get("routing"), models, source)
+    return ModelCatalog(models=models, source=source, routing=routing, default_policy=default_policy)
+
+
+def _build_routing(
+    raw: Any,
+    models: dict[str, dict[str, Model]],
+    source: str,
+) -> tuple[dict[str, RoutingPolicy] | None, str | None]:
+    """解析顶层 `routing:` 段。没有该段时返回 (None, None)，行为与加路由之前完全一致。"""
+    if raw is None:
+        return None, None
+    where = f"{source} 的 routing"
+    if not isinstance(raw, dict):
+        raise ModelConfigError(f"{where} 必须是映射，当前是 {type(raw).__name__}。")
+    if _as_optional_bool(raw.get("disabled"), f"{where}.disabled"):
+        return None, None
+    policies_raw = raw.get("policies")
+    if not isinstance(policies_raw, dict) or not policies_raw:
+        raise ModelConfigError(
+            f"{where} 缺少 policies 段（或为空）。期望结构：routing.policies.<name>.primary。"
+            f"想临时关掉整条路由请写 routing.disabled: true。"
+        )
+    policies = {
+        str(name): _build_policy(str(name), policy_raw, models, source, f"{where}.policies.{name}")
+        for name, policy_raw in policies_raw.items()
+    }
+    default_policy = raw.get("default_policy")
+    if default_policy is None:
+        return policies, None
+    default_policy = str(default_policy)
+    if default_policy not in policies:
+        known = ", ".join(policies) or "<无>"
+        raise ModelConfigError(
+            f"{where}.default_policy 指向不存在的策略 {default_policy!r}。已配置的策略：{known}。"
+            f"请改成其中之一，或在 {CONFIG_FILENAME} 的 routing.policies 下添加该策略。"
+        )
+    return policies, default_policy
+
+
+def _build_policy(
+    name: str,
+    raw: Any,
+    models: dict[str, dict[str, Model]],
+    source: str,
+    where: str,
+) -> RoutingPolicy:
+    if not isinstance(raw, dict):
+        raise ModelConfigError(f"{where} 必须是映射，当前是 {type(raw).__name__}。")
+    primary = raw.get("primary")
+    if not isinstance(primary, str) or not primary.strip():
+        raise ModelConfigError(f"{where} 缺少 primary，期望形如 primary: anthropic/claude-sonnet-4-5。")
+    _require_model_ref(primary.strip(), models, source, f"{where}.primary")
+
+    fallbacks_raw = raw.get("fallbacks") or []
+    if isinstance(fallbacks_raw, str):
+        fallbacks_raw = [fallbacks_raw]
+    if not isinstance(fallbacks_raw, list):
+        raise ModelConfigError(f"{where}.fallbacks 必须是列表，当前是 {type(fallbacks_raw).__name__}。")
+    fallbacks: list[str] = []
+    for index, ref in enumerate(fallbacks_raw):
+        if not isinstance(ref, str):
+            raise ModelConfigError(f"{where}.fallbacks[{index}] 必须是字符串，当前是 {type(ref).__name__}。")
+        _require_model_ref(ref.strip(), models, source, f"{where}.fallbacks[{index}]")
+        fallbacks.append(ref.strip())
+
+    max_attempts = _as_int(raw.get("max_attempts", 3), f"{where}.max_attempts")
+    if max_attempts < 1:
+        raise ModelConfigError(f"{where}.max_attempts 必须 >= 1，当前是 {max_attempts}。")
+    return RoutingPolicy(
+        name=name,
+        primary=primary.strip(),
+        fallbacks=fallbacks,
+        max_attempts=max_attempts,
+        base_delay_ms=_as_int(raw.get("base_delay_ms", 800), f"{where}.base_delay_ms"),
+        max_delay_ms=_as_int(raw.get("max_delay_ms", 8000), f"{where}.max_delay_ms"),
+        jitter=_as_optional_bool(raw.get("jitter"), f"{where}.jitter", default=True),
+        disabled=_as_optional_bool(raw.get("disabled"), f"{where}.disabled"),
+    )
+
+
+def _require_model_ref(ref: str, models: dict[str, dict[str, Model]], source: str, where: str) -> None:
+    try:
+        provider, model_id = split_model_ref(ref)
+    except ValueError as exc:
+        raise ModelConfigError(f"{where} 的模型引用不合法（配置来源：{source}）：{exc}") from exc
+    if model_id in models.get(provider, {}):
+        return
+    known = ", ".join(f"{name}/{key}" for name, table in models.items() for key in table) or "<无>"
+    raise ModelConfigError(
+        f"{where} 引用了不存在的模型 {ref!r}（配置来源：{source}）。"
+        f"已配置的模型：{known}。"
+        f"请在 {CONFIG_FILENAME} 的 providers.{provider}.models 下添加 {model_id!r}，"
+        f"或把 {where} 改成上面列出的某个引用。"
+    )
 
 
 def _build_model(provider: str, model_key: str, raw: Any, source: str) -> Model:
@@ -307,6 +404,12 @@ def _as_bool(raw: Any, where: str) -> bool:
     raise ModelConfigError(f"{where} 必须是 true 或 false，当前是 {raw!r}。")
 
 
+def _as_optional_bool(raw: Any, where: str, default: bool = False) -> bool:
+    if raw is None:
+        return default
+    return _as_bool(raw, where)
+
+
 def _interpolate(value: Any, path: str, source: str) -> Any:
     """递归把 `${ENV_NAME}` 替换成环境变量值，未定义则报错。"""
     if isinstance(value, str):
@@ -345,3 +448,26 @@ def reload(path: str | Path | None = None) -> ModelCatalog:
     global _cached_catalog
     _cached_catalog = load_catalog(path)
     return _cached_catalog
+
+
+def get_routing_policy(name: str | None = None) -> RoutingPolicy | None:
+    """取一条路由策略；`name` 为空时取 `routing.default_policy`。
+
+    没有 `routing:` 段（或整段 `disabled: true`）时返回 None，调用方据此走原路径。
+    返回的策略可能带 `disabled: true`（单条策略被关掉），由调用方决定是否使用。
+    """
+    catalog = get_catalog()
+    if not catalog.routing:
+        return None
+    if name is None:
+        name = catalog.default_policy
+        if name is None:
+            return None
+    policy = catalog.routing.get(name)
+    if policy is None:
+        known = ", ".join(catalog.routing) or "<无>"
+        raise ModelConfigError(
+            f"未知的路由策略 {name!r}（配置来源：{catalog.source}）。已配置的策略：{known}。"
+            f"请在 {CONFIG_FILENAME} 的 routing.policies 下添加该策略。"
+        )
+    return policy

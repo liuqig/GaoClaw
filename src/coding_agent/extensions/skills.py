@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from ..resources import RESOURCE_DIR_NAME
 from .types import LoadedExtensions, RegisteredCommand, SkillSpec
 
 
@@ -19,7 +20,7 @@ def discover_skill_paths(workspace_dir: str | Path, configured_paths: list[str] 
         seen.add(key)
         paths.append(resolved)
 
-    default_dir = workspace / ".xingclaw" / "skills"
+    default_dir = workspace / RESOURCE_DIR_NAME / "skills"
     if default_dir.exists() and default_dir.is_dir():
         for path in sorted(default_dir.glob("*.md")):
             _add(path)

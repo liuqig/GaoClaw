@@ -14,6 +14,8 @@ from typing import Sequence
 
 from ai.usage import AggregateBy, UsageLedger
 
+from .console import ensure_utf8_stdout
+
 _HEADER: tuple[str, ...] = ("分组", "调用次数", "输入 token", "输出 token", "缓存读", "缓存写", "成本(USD)")
 _TOTAL_FIELDS: tuple[str, ...] = (
     "input_tokens",
@@ -90,6 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    ensure_utf8_stdout()
     args = build_parser().parse_args(list(argv) if argv is not None else None)
     ledger = UsageLedger(args.file) if args.file else UsageLedger()
     print(render_report(ledger, by=args.by))

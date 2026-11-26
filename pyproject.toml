@@ -16,6 +16,8 @@ dev = ["pytest>=7.0", "pytest-asyncio>=0.21"]
 [project.scripts]
 gaoclaw = "coding_agent.cli:main"
 gaoclaw-im = "im.cli:main"
+gaoclaw-usage = "coding_agent.usage_report:main"
+gaoclaw-trace = "coding_agent.trace_report:main"
 
 [build-system]
 requires = ["setuptools>=68", "wheel"]
@@ -26,3 +28,6 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"

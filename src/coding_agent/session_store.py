@@ -4,7 +4,7 @@ from __future__ import annotations
 会话持久化存储。
 
 默认目录结构：
-.xingclaw/sessions/<session_id>/
+<RESOURCE_DIR_NAME>/sessions/<session_id>/
   - meta.json
   - context.jsonl
   - events.jsonl
@@ -18,6 +18,7 @@ from typing import Any
 
 from ai.types import Message
 
+from .resources import RESOURCE_DIR_NAME
 from .serde import message_from_dict, message_to_dict
 
 
@@ -33,7 +34,7 @@ class SessionStore:
     def __init__(self, workspace_dir: str | Path, session_id: str) -> None:
         self.workspace_dir = Path(workspace_dir)
         self.session_id = session_id
-        self.root = self.workspace_dir / ".xingclaw" / "sessions" / session_id
+        self.root = self.workspace_dir / RESOURCE_DIR_NAME / "sessions" / session_id
         self.meta_file = self.root / "meta.json"
         self.session_file = self.root / "session.jsonl"
         self.context_file = self.root / "context.jsonl"

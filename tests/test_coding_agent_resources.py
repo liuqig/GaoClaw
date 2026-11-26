@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 import asyncio
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,7 +15,8 @@ if str(SRC) not in sys.path:
 
 from coding_agent.builtin_tools import create_builtin_tools
 from coding_agent.factory import create_agent_session
-from coding_agent.resources import WorkspaceResourceLoader
+from coding_agent import resources as resources_module
+from coding_agent.resources import LEGACY_RESOURCE_DIR_NAME, RESOURCE_DIR_NAME, WorkspaceResourceLoader
 from coding_agent.types import CreateAgentSessionOptions
 from ai.types import AssistantMessage, ToolCall
 from agent_core import AfterToolCallContext, AgentContext, AgentToolResult, BeforeToolCallContext
@@ -23,7 +25,7 @@ from agent_core import AfterToolCallContext, AgentContext, AgentToolResult, Befo
 class CodingAgentResourceTests(unittest.TestCase):
     def test_workspace_loader_reads_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
-            root = Path(tmp_dir) / ".xingclaw"
+            root = Path(tmp_dir) / ".gaoclaw"
             root.mkdir(parents=True, exist_ok=True)
             (root / "prompt.md").write_text("system from prompt", encoding="utf-8")
             (root / "settings.json").write_text(
@@ -43,6 +45,32 @@ class CodingAgentResourceTests(unittest.TestCase):
             self.assertEqual(resources.prompt, "system from prompt")
             self.assertEqual(resources.settings.provider, "openai-standard")
             self.assertEqual(resources.enabled_tools, ["list_dir", "read_file"])
+
+    def test_legacy_resource_dir_warns_and_is_not_read(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            legacy = Path(tmp_dir) / LEGACY_RESOURCE_DIR_NAME
+            legacy.mkdir(parents=True, exist_ok=True)
+            (legacy / "prompt.md").write_text("legacy prompt", encoding="utf-8")
+
+            with self.assertLogs("coding_agent.resources", level="WARNING") as captured:
+                resources = WorkspaceResourceLoader(tmp_dir).load()
+
+            self.assertTrue(any("手动改名" in line for line in captured.output))
+            self.assertTrue(any(LEGACY_RESOURCE_DIR_NAME in line for line in captured.output))
+            self.assertIsNone(resources.prompt)
+
+    def test_legacy_dir_does_not_warn_when_new_dir_exists(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            (Path(tmp_dir) / LEGACY_RESOURCE_DIR_NAME).mkdir()
+            new_root = Path(tmp_dir) / RESOURCE_DIR_NAME
+            new_root.mkdir()
+            (new_root / "prompt.md").write_text("new prompt", encoding="utf-8")
+
+            with patch.object(resources_module.logger, "warning") as warning_mock:
+                resources = WorkspaceResourceLoader(tmp_dir).load()
+
+            warning_mock.assert_not_called()
+            self.assertEqual(resources.prompt, "new prompt")
 
     def test_builtin_tools_create_and_execute(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -91,7 +119,7 @@ class CodingAgentResourceTests(unittest.TestCase):
 
     def test_factory_uses_workspace_resources(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
-            root = Path(tmp_dir) / ".xingclaw"
+            root = Path(tmp_dir) / ".gaoclaw"
             root.mkdir(parents=True, exist_ok=True)
             (root / "prompt.md").write_text("workspace prompt", encoding="utf-8")
             (root / "settings.json").write_text(
@@ -127,7 +155,7 @@ class CodingAgentResourceTests(unittest.TestCase):
 
     def test_factory_read_only_mode_filters_tools(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
-            root = Path(tmp_dir) / ".xingclaw"
+            root = Path(tmp_dir) / ".gaoclaw"
             root.mkdir(parents=True, exist_ok=True)
             (root / "settings.json").write_text(
                 json.dumps({"provider": "openai-standard", "model_id": "gpt-4o-mini", "read_only_mode": True}),
@@ -154,7 +182,7 @@ class CodingAgentResourceTests(unittest.TestCase):
 
     def test_dynamic_prompt_from_workspace_settings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
-            root = Path(tmp_dir) / ".xingclaw"
+            root = Path(tmp_dir) / ".gaoclaw"
             root.mkdir(parents=True, exist_ok=True)
             (root / "settings.json").write_text(
                 json.dumps(
@@ -177,7 +205,7 @@ class CodingAgentResourceTests(unittest.TestCase):
 
     def test_skill_markdown_is_injected_into_prompt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
-            skill_dir = Path(tmp_dir) / ".xingclaw" / "skills"
+            skill_dir = Path(tmp_dir) / ".gaoclaw" / "skills"
             skill_dir.mkdir(parents=True, exist_ok=True)
             (skill_dir / "review.md").write_text(
                 "# 代码审查技能\n\n优先识别风险和回归点，再给修复建议。",
@@ -199,7 +227,7 @@ class CodingAgentResourceTests(unittest.TestCase):
 
     def test_skill_frontmatter_registers_command_and_diagnostics(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
-            skill_dir = Path(tmp_dir) / ".xingclaw" / "skills"
+            skill_dir = Path(tmp_dir) / ".gaoclaw" / "skills"
             skill_dir.mkdir(parents=True, exist_ok=True)
             (skill_dir / "s1.md").write_text(
                 "---\nname: 审查技能\ncommand: skill:review\ndescription: 执行审查\n---\n请按清单审查。",
@@ -225,7 +253,7 @@ class CodingAgentResourceTests(unittest.TestCase):
 
     def test_extension_registers_tool_and_hooks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
-            ext_dir = Path(tmp_dir) / ".xingclaw" / "extensions"
+            ext_dir = Path(tmp_dir) / ".gaoclaw" / "extensions"
             ext_dir.mkdir(parents=True, exist_ok=True)
             (ext_dir / "sample_ext.py").write_text(
                 "\n".join(

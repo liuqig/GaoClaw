@@ -12,7 +12,9 @@ from dataclasses import dataclass, field
 from dataclasses import asdict, is_dataclass
 import inspect
 import json
+import logging
 import sys
+from pathlib import Path
 from typing import Any, Callable
 
 from ai.types import AssistantMessage, TextContent
@@ -22,6 +24,8 @@ from .agent_session import AgentSession
 from .command_registry import format_commands_for_help, list_runtime_commands, resolve_registered_command
 from .extensions.types import ExtensionCommandContext
 from .types import InputFn, OutputFn, RunMode
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -34,6 +38,7 @@ class RunOptions:
     show_tool_events: bool = True
     show_cost: bool = False
     exit_commands: tuple[str, ...] = field(default_factory=lambda: ("exit", "quit", ":q"))
+    trace_file: str | Path | None = None
 
 
 def _extract_assistant_text(message: AssistantMessage) -> str:
@@ -49,6 +54,28 @@ def format_cost_summary(session: AgentSession) -> str:
         f"input_tokens={usage['input_tokens']} output_tokens={usage['output_tokens']} "
         f"cost_usd={float(usage['total_cost']):.6f}"
     )
+
+
+def format_trace_hint(path: str | Path) -> str:
+    """trace 落盘后的提示行：告诉用户文件在哪、怎么回看。"""
+    return f"[trace] trace 已写入 {path}，用 python -m coding_agent.trace_report --file {path} 查看"
+
+
+def _emit_trace_hint(session: AgentSession, trace_file: str | Path | None, output: OutputFn) -> None:
+    """先落盘再提示，保证提示里的路径此刻已经存在。
+
+    tracer 由工厂在开启追踪时用 setattr 挂到 session 上（见 factory._attach_tracer），
+    因此这里取不到就意味着本次会话没有开追踪，静默返回。
+    """
+    tracer = getattr(session, "_tracer", None)
+    if tracer is None:
+        return
+    try:
+        path = tracer.flush(trace_file)
+    except OSError:
+        logger.warning("trace 落盘失败，跳过提示", exc_info=True)
+        return
+    output(format_trace_hint(path))
 
 
 async def run_print(
@@ -239,13 +266,15 @@ async def run(options: RunOptions) -> AssistantMessage | None:
     if options.mode == "print":
         if not options.prompt:
             raise ValueError("print mode requires prompt")
-        return await run_print(
+        result = await run_print(
             options.session,
             options.prompt,
             output=options.output,
             show_tool_events=options.show_tool_events,
             show_cost=options.show_cost,
         )
+        _emit_trace_hint(options.session, options.trace_file, options.output)
+        return result
 
     if options.mode == "rpc":
         await run_rpc(options.session, output=options.output)
@@ -259,6 +288,7 @@ async def run(options: RunOptions) -> AssistantMessage | None:
         show_cost=options.show_cost,
         exit_commands=options.exit_commands,
     )
+    _emit_trace_hint(options.session, options.trace_file, options.output)
     return None
 
 

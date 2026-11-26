@@ -8,11 +8,18 @@ Workspace 资源加载：
 """
 
 import json
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
 from agent_core import ToolExecutionMode
+
+logger = logging.getLogger(__name__)
+
+RESOURCE_DIR_NAME = ".gaoclaw"
+# 仅用于检测旧版目录并提示用户改名；这个目录永远不再被读取。
+LEGACY_RESOURCE_DIR_NAME = ".xingclaw"
 
 
 @dataclass
@@ -52,17 +59,28 @@ class WorkspaceResources:
 class WorkspaceResourceLoader:
     def __init__(self, workspace_dir: str | Path) -> None:
         self.workspace_dir = Path(workspace_dir)
-        self.resource_root = self.workspace_dir / ".xingclaw"
+        self.resource_root = self.workspace_dir / RESOURCE_DIR_NAME
         self.settings_file = self.resource_root / "settings.json"
         self.prompt_file = self.resource_root / "prompt.md"
         self.tools_file = self.resource_root / "tools.json"
 
     def load(self) -> WorkspaceResources:
+        self._warn_legacy_root()
         return WorkspaceResources(
             settings=self._load_settings(),
             prompt=self._load_prompt(),
             enabled_tools=self._load_tools(),
         )
+
+    def _warn_legacy_root(self) -> None:
+        """旧版目录只提示不改名：自动迁移会替用户做不可逆决定，交给用户手动处理。"""
+        legacy_root = self.workspace_dir / LEGACY_RESOURCE_DIR_NAME
+        if legacy_root.is_dir() and not self.resource_root.exists():
+            logger.warning(
+                "检测到旧版 %s 目录，已不再读取，请手动改名为 %s",
+                LEGACY_RESOURCE_DIR_NAME,
+                RESOURCE_DIR_NAME,
+            )
 
     def _load_settings(self) -> WorkspaceSettings:
         if not self.settings_file.exists():

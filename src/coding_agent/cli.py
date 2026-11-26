@@ -20,7 +20,7 @@ from .types import CreateAgentSessionOptions
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="XingClaw coding-agent CLI")
+    parser = argparse.ArgumentParser(description="GaoClaw coding-agent CLI")
     parser.add_argument("--mode", choices=["print", "interactive", "rpc"], default="interactive")
     parser.add_argument("--workspace", default=".", help="Workspace directory")
     parser.add_argument("--session-id", default=None, help="Existing session id to resume")
@@ -60,11 +60,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--prompt", default=None, help="Prompt text (required in print mode)")
     parser.add_argument("--no-tool-events", action="store_true", help="Hide tool events in output")
-    parser.add_argument("--show-cost", action="store_true", help="Print a token/cost summary when the run ends")
+    parser.add_argument(
+        "--show-cost",
+        action="store_true",
+        help="Print a token/cost summary when the run ends (cost is in USD)",
+    )
+    parser.add_argument(
+        "--trace",
+        action="store_true",
+        help="Enable structured tracing for this run only (same as GAOCLAW_TRACE=1)",
+    )
+    parser.add_argument(
+        "--trace-file",
+        default=None,
+        help="Write the trace JSONL here (default: GAOCLAW_TRACE_FILE or ~/.gaoclaw/trace.jsonl)",
+    )
     parser.add_argument(
         "--disable-workspace-resources",
         action="store_true",
-        help="Disable reading .xingclaw/{settings,prompt,tools}",
+        help="Disable reading .gaoclaw/{settings,prompt,tools}",
     )
     return parser
 
@@ -90,6 +104,8 @@ async def _run_from_args(args: argparse.Namespace) -> int:
         bash_block_patterns=args.bash_block_pattern,
         edit_require_unique_match=not bool(args.relaxed_edit),
         load_workspace_resources=not bool(args.disable_workspace_resources),
+        trace=True if args.trace else None,
+        trace_file=args.trace_file,
     )
     session = create_agent_session(options)
     try:
@@ -131,6 +147,7 @@ async def _run_from_args(args: argparse.Namespace) -> int:
                 prompt=args.prompt,
                 show_tool_events=not bool(args.no_tool_events),
                 show_cost=bool(args.show_cost),
+                trace_file=args.trace_file,
             )
         )
     finally:

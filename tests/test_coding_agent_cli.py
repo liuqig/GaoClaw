@@ -33,6 +33,47 @@ class CodingAgentCliTests(unittest.TestCase):
         run_mock.assert_awaited_once()
         fake_session.close.assert_called_once()
 
+    def test_trace_flags_reach_session_options_and_runner(self) -> None:
+        fake_session = Mock()
+        fake_session.close = Mock()
+        with patch("coding_agent.cli.create_agent_session", return_value=fake_session) as create_mock, patch(
+            "coding_agent.cli.run", new_callable=AsyncMock
+        ) as run_mock:
+            code = main(
+                [
+                    "--mode",
+                    "print",
+                    "--prompt",
+                    "hi",
+                    "--trace",
+                    "--trace-file",
+                    "t.jsonl",
+                    "--provider",
+                    "anthropic",
+                    "--model-id",
+                    "glm-4.7",
+                ]
+            )
+
+        self.assertEqual(code, 0)
+        options = create_mock.call_args.args[0]
+        self.assertIs(options.trace, True)
+        self.assertEqual(options.trace_file, "t.jsonl")
+        self.assertEqual(run_mock.call_args.args[0].trace_file, "t.jsonl")
+
+    def test_trace_defaults_to_following_the_environment(self) -> None:
+        fake_session = Mock()
+        fake_session.close = Mock()
+        with patch("coding_agent.cli.create_agent_session", return_value=fake_session) as create_mock, patch(
+            "coding_agent.cli.run", new_callable=AsyncMock
+        ):
+            code = main(["--mode", "print", "--prompt", "hi", "--provider", "anthropic", "--model-id", "glm-4.7"])
+
+        self.assertEqual(code, 0)
+        options = create_mock.call_args.args[0]
+        self.assertIsNone(options.trace)
+        self.assertIsNone(options.trace_file)
+
     def test_main_print_mode_without_prompt_returns_usage_error(self) -> None:
         with self.assertRaises(SystemExit) as ctx:
             main(["--mode", "print"])

@@ -300,7 +300,7 @@ class AgentSessionLedgerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             session = self._make_session(tmp, tmp / "usage.jsonl")
 
             with patch.object(session.usage_ledger, "record", side_effect=OSError("disk full")):
-                with self.assertLogs("xingclaw.coding_agent.session", level="WARNING") as captured:
+                with self.assertLogs("gaoclaw.coding_agent.session", level="WARNING") as captured:
                     await self._run_prompt(session)
 
             self.assertTrue(any("disk full" in line for line in captured.output))

@@ -89,3 +89,28 @@ providers:
           output: 0.6
         # headers:
         #   Authorization: Bearer ${MY_GATEWAY_API_KEY}
+
+# ==== 多模型路由 / 故障转移 ====
+# 主模型不可用（401/403 鉴权失败、429 限流、上游 5xx、超时、连接失败）时，
+# 自动按 fallbacks 顺序换模型重试；400 这类参数错误不重试（换模型也没用）。
+# 一旦某次尝试已经开始向下游输出内容，就不再重试，避免重复文本/重复工具调用。
+#
+# 关掉路由的两种写法：
+#   routing.disabled: true        整条路由关掉（回到直连单个模型）
+#   policies.<name>.disabled: true 只关掉某一条策略
+# 也可以直接删掉整个 routing: 段。
+#
+# 引用写法：provider/model_id，必须是上面 providers 里已配置的模型。
+# max_attempts 是总尝试预算（含主模型），退避为 base_delay_ms 起指数增长、封顶 max_delay_ms。
+routing:
+  default_policy: coding
+  policies:
+    coding:
+      primary: anthropic/claude-sonnet-4-5
+      fallbacks:
+        - anthropic/glm-4.7
+        - openai-standard/gpt-4o-mini
+      max_attempts: 3
+      base_delay_ms: 800
+      max_delay_ms: 8000
+      jitter: true
