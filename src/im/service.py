@@ -134,8 +134,9 @@ class IMService:
         if user_context:
             prompt_text = f"{user_context}\n\n{message.text}"
 
+        delivered = False
         if self.config.stream_updates:
-            reply_text = await self._prompt_with_streaming(session, prompt_text, message)
+            reply_text, delivered = await self._prompt_with_streaming(session, prompt_text, message)
         else:
             reply_text = await self._prompt_simple(session, prompt_text)
 
@@ -153,7 +154,7 @@ class IMService:
         if cost_line:
             full_reply = f"{reply_text}\n\n{cost_line}"
 
-        if not self.config.stream_updates:
+        if not delivered:
             self._send_reply(message, full_reply)
 
         self._mark_processed(message.message_id)
@@ -251,8 +252,8 @@ class IMService:
 
     async def _prompt_with_streaming(
         self, session: AgentSession, text: str, message: IMIncomingMessage
-    ) -> str:
-        """流式：先发占位消息，持续 PATCH 更新。"""
+    ) -> tuple[str, bool]:
+        """流式：先发占位消息，持续 PATCH 更新；返回 (最终文本, 是否已投递)。"""
         placeholder_id: str | None = None
         last_update_time = 0.0
         accumulated_text = ""
@@ -302,7 +303,8 @@ class IMService:
         finally:
             unsub()
 
-        if placeholder_id and hasattr(self.adapter, "update_text"):
+        delivered = bool(placeholder_id) and hasattr(self.adapter, "update_text")
+        if delivered:
             cost_line = ""
             if self.config.show_cost_in_reply:
                 cost_line = self._format_cost(session)
@@ -315,10 +317,10 @@ class IMService:
                 self.adapter.update_text(placeholder_id, full)
             except Exception as exc:
                 logger.warning("final stream update failed: %s", exc)
-        return final_text
+        return final_text, delivered
 
     def _send_reply(self, message: IMIncomingMessage, text: str) -> None:
-        """发送最终回复（非流式模式下使用）。"""
+        """发送最终回复（非流式模式，或流式占位失败时的兜底）。"""
         if self.config.use_card_reply and hasattr(self.adapter, "send_card"):
             try:
                 self.adapter.send_card(

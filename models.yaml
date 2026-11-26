@@ -1,0 +1,91 @@
+# GaoClaw 模型配置
+#
+# 结构：providers.<provider>.models.<model_id>
+# 增删模型只改这个文件，不需要动源码。
+# 任何字符串值都支持 ${ENV_NAME} 插值（加载时用环境变量替换）；
+# 密钥请走环境变量，不要明文写在这里，未定义的环境变量会在加载时报错。
+#
+# 每个模型必填字段：
+#   id              模型 ID，作为请求体的 model 字段发给上游
+#   name            展示名
+#   api             协议实现：anthropic-messages | openai-standard
+#   base_url        上游地址（官方服务或中转站 / 自建网关）
+#   reasoning       是否支持推理（true / false）
+#   input           输入模态列表：text、image
+#   context_window  上下文窗口（token）
+#   max_tokens      单次输出上限（token）
+# 可选字段：
+#   cost            {input, output, cache_read, cache_write}，单位：美元 / 每百万 token
+#   headers         额外请求头（值支持 ${ENV_NAME}）
+#   compat          预留的兼容开关字典，原样透传给 provider
+
+providers:
+  anthropic:
+    models:
+      claude-sonnet-4-5:
+        id: claude-sonnet-4-5
+        name: Claude Sonnet 4.5
+        api: anthropic-messages
+        base_url: https://api.anthropic.com
+        reasoning: true
+        input: [text, image]
+        context_window: 200000
+        max_tokens: 8192
+        cost:
+          input: 3.0
+          output: 15.0
+          cache_read: 0.3
+          cache_write: 3.75
+
+      glm-4.7:
+        id: glm-4.7
+        name: GLM-4.7
+        api: anthropic-messages
+        base_url: https://open.bigmodel.cn/api/anthropic
+        reasoning: true
+        input: [text, image]
+        context_window: 200000
+        max_tokens: 8192
+        cost:
+          input: 0.6
+          output: 2.2
+          cache_read: 0.11
+          cache_write: 0.0
+
+  openai-standard:
+    models:
+      gpt-4o-mini:
+        id: gpt-4o-mini
+        name: GPT-4o mini
+        api: openai-standard
+        base_url: https://api.openai.com/v1
+        reasoning: false
+        input: [text, image]
+        context_window: 128000
+        max_tokens: 16384
+        cost:
+          input: 0.15
+          output: 0.6
+          cache_read: 0.075
+          cache_write: 0.0
+
+  # ==== 演示条目：接中转站 / 自建网关就改这里 ====
+  # 换成你自己的中转站时，只需要改 base_url（或写成 ${MY_GATEWAY_BASE_URL}），
+  # 需要额外的鉴权头就取消下面 headers 的注释；
+  # 保存后调用 ai.models.reload() 即可生效，不需要改任何源码。
+  my-gateway:
+    models:
+      demo-gpt-4o:
+        id: demo-gpt-4o
+        name: 我的中转站 GPT-4o
+        api: openai-standard
+        base_url: https://your-relay.example.com/v1
+        reasoning: false
+        input: [text, image]
+        context_window: 128000
+        max_tokens: 16384
+        cost:
+          input: 0.15
+          output: 0.6
+        # headers:
+        #   Authorization: Bearer ${MY_GATEWAY_API_KEY}

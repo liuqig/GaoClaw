@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,6 +20,8 @@ from im.types import IMIncomingMessage, IMOutgoingText, IMWebhookResult
 
 
 class _FakeAdapter:
+    """不支持卡片消息的平台适配器：回复走 send_text 兜底路径。"""
+
     def __init__(self, incoming: list[IMIncomingMessage]) -> None:
         self.incoming = incoming
         self.sent: list[IMOutgoingText] = []
@@ -31,6 +35,8 @@ class _FakeAdapter:
 
 
 class _FakeSession:
+    """AgentSession 的最小替身：保持 subscribe / usage 等真实接口形状。"""
+
     def __init__(self) -> None:
         self.messages = []
         self.extension_commands = {
@@ -40,14 +46,45 @@ class _FakeSession:
                 {"name": "ext_ping", "description": "ext ping", "source": "extension", "handler": staticmethod(lambda ctx: "pong")},
             )()
         }
+        self._listeners: list[Callable[[dict], object]] = []
+
+    def subscribe(self, listener: Callable[[dict], object]) -> Callable[[], None]:
+        self._listeners.append(listener)
+
+        def _unsubscribe() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+        return _unsubscribe
+
+    async def _emit(self, event: dict) -> None:
+        for listener in list(self._listeners):
+            result = listener(event)
+            if inspect.isawaitable(result):
+                await result
+
+    @property
+    def last_usage(self) -> dict | None:
+        for msg in reversed(self.messages):
+            if isinstance(msg, AssistantMessage):
+                return {"total_tokens": msg.usage.total_tokens, "cost": {"total": msg.usage.cost.total}}
+        return None
+
+    @property
+    def cumulative_usage(self) -> dict:
+        assistants = [m for m in self.messages if isinstance(m, AssistantMessage)]
+        return {
+            "total_tokens": sum(m.usage.total_tokens for m in assistants),
+            "total_cost": sum(m.usage.cost.total for m in assistants),
+        }
 
     async def prompt(self, text: str) -> None:
-        self.messages.append(
-            AssistantMessage(
-                content=[TextContent(text=f"收到：{text}")],
-                stop_reason="stop",
-            )
+        message = AssistantMessage(
+            content=[TextContent(text=f"收到：{text}")],
+            stop_reason="stop",
         )
+        self.messages.append(message)
+        await self._emit({"type": "message_update", "message": message})
 
     def close(self) -> None:
         return None
@@ -111,10 +148,16 @@ class IMServiceTests(unittest.TestCase):
                 asyncio.run(service.handle_webhook({}, b"{}"))
 
             calls = create_mock.call_args_list
-            self.assertEqual(len(calls), 2)
-            first_sid = calls[0].args[0].session_id
-            second_sid = calls[1].args[0].session_id
-            self.assertEqual(first_sid, second_sid)
+            # 频道级 session 缓存：同一 thread 的两条消息只创建一个 session
+            self.assertEqual(len(calls), 1)
+            session_id = calls[0].args[0].session_id
+            self.assertEqual(
+                session_id,
+                service.router.get_or_create_session_id(platform="feishu", channel_id="c1", thread_id="t1"),
+            )
+            # 两条消息都进入同一个 session，并各自收到回复
+            self.assertEqual(len(create_mock.return_value.messages), 2)
+            self.assertEqual(len(adapter.sent), 2)
 
     def test_duplicate_message_id_is_deduplicated(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -318,6 +361,8 @@ class IMServiceTests(unittest.TestCase):
 
                 asyncio.run(_run_all())
             self.assertLess(create_mock.call_count, 5)
+            # 超出 channel_queue_limit 的消息被丢弃，不会产生回复
+            self.assertLess(len(adapter.sent), len(messages))
 
 
 if __name__ == "__main__":
