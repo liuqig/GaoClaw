@@ -11,7 +11,7 @@
 - 你需要一个**登记簿**（注册表），记录每家餐厅用什么方式接单
 - 用户下单时，平台根据用户选的餐厅，**自动找到正确的接单方式**（分发）
 
-在 XingClaw 中：
+在 GaoClaw 中：
 - "餐厅" = AI 厂商（Anthropic、OpenAI、智谱等）
 - "下单方式" = API 协议（Anthropic Messages、OpenAI Chat Completions）
 - "登记簿" = `api_registry.py` 中的 `_REGISTRY` 字典
@@ -98,51 +98,55 @@ register_builtin_api_providers()
 
 **小白理解要点**：文件最后那行 `register_builtin_api_providers()` 不在任何函数或 class 里面——它是"模块级代码"，在 `import` 时自动执行。这保证了只要你 `import ai`，两个 provider 就已经注册好了。
 
-### 3. 模型注册表（`models.py`）
+### 3. 模型目录（`models.yaml` + `model_catalog.py`）
+
+> **本节在改造后已变化。** 早期版本把模型表硬编码成 `models.py` 里的一个二级字典；现在模型写在仓库根的 `models.yaml`，加载逻辑在 `src/ai/model_catalog.py`。`models.py` 退化成一层兼容转发，函数签名没变，所以 `coding_agent/factory.py` 之类的老调用方一行都不用改。
+
+模型表的结构是 `providers.<provider>.models.<model_id>`，和"provider 名 → model ID"这个两级查找一一对应：
+
+```yaml
+providers:
+  anthropic:
+    models:
+      claude-sonnet-4-5:
+        id: claude-sonnet-4-5
+        name: Claude Sonnet 4.5
+        api: anthropic-messages        # 走 Anthropic 协议
+        base_url: https://api.anthropic.com
+        reasoning: true                # 支持思考模式
+        input: [text, image]
+        context_window: 200000         # 能记住 20 万 token
+        max_tokens: 8192               # 单次最多回复 8192 token
+        cost:                          # 单位：美元 / 每百万 token
+          input: 3.0
+          output: 15.0
+          cache_read: 0.3
+          cache_write: 3.75
+
+      glm-4.7:
+        id: glm-4.7
+        api: anthropic-messages        # 智谱也走 Anthropic 协议！
+        base_url: https://open.bigmodel.cn/api/anthropic   # 但 URL 不同
+        # ...
+
+  openai-standard:
+    models:
+      gpt-4o-mini:
+        id: gpt-4o-mini
+        api: openai-standard           # 走 OpenAI 协议
+        base_url: https://api.openai.com/v1
+        # ...
+```
+
+读取它的代码在 `model_catalog.py`；`models.py` 现在只是转发：
 
 ```python
-# 二级字典：第一级是 provider 名，第二级是 model ID
-_MODELS: dict[str, dict[str, Model]] = {
-    "anthropic": {
-        "claude-sonnet-4-5": Model(
-            id="claude-sonnet-4-5",
-            name="Claude Sonnet 4.5",
-            api="anthropic-messages",       # 走 Anthropic 协议
-            provider="anthropic",            # 用 Anthropic 的 API Key
-            base_url="https://api.anthropic.com",
-            reasoning=True,                  # 支持思考模式
-            context_window=200_000,          # 能记住 20 万 token
-            max_tokens=8192,                 # 单次最多回复 8192 token
-            ...
-        ),
-        "glm-4.7": Model(
-            id="glm-4.7",
-            name="GLM-4.7",
-            api="anthropic-messages",       # 智谱也走 Anthropic 协议！
-            provider="anthropic",
-            base_url="https://open.bigmodel.cn/api/anthropic",  # 但 URL 不同
-            ...
-        ),
-    },
-    "openai-standard": {
-        "gpt-4o-mini": Model(
-            id="gpt-4o-mini",
-            api="openai-standard",          # 走 OpenAI 协议
-            provider="openai-standard",
-            base_url="https://api.openai.com/v1",
-            ...
-        )
-    },
-}
-
-
 def get_model(provider: str, model_id: str) -> Model:
-    """获取模型配置。用法：get_model("anthropic", "claude-sonnet-4-5")"""
-    try:
-        return _MODELS[provider][model_id]
-    except KeyError as exc:
-        raise KeyError(f"Unknown model: {provider}/{model_id}") from exc
+    """获取单个模型，找不到抛 ModelNotFoundError（KeyError 子类）。"""
+    return get_catalog().get_model(provider, model_id)
 ```
+
+**小白理解要点**：配置从代码搬到 YAML 之后，"加一个模型"从"改 Python 再发版"变成了"改 YAML 再 `reload()`"。加载时会逐字段校验，写错字段名或漏字段会直接报错并指出是哪个模型的哪个字段——不用靠猜。任何字符串值还支持 `${ENV_NAME}` 插值，所以密钥可以留在环境变量里。
 
 **注意看 GLM-4.7 的配置**：它的 `api` 是 `"anthropic-messages"`，说明智谱提供了兼容 Anthropic 的 API。这就是"统一接口"的威力——只要协议兼容，新增一个模型就只是加一段配置而已。
 
