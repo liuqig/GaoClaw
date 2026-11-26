@@ -17,6 +17,7 @@ import httpx
 
 from ..env_api_keys import get_env_api_key
 from ..event_stream import AssistantMessageEventStream
+from ..pricing import apply_cost_safely
 from ..types import Context, Model, SimpleStreamOptions, StreamOptions, TextContent, ThinkingContent, ToolCall
 from ._common import empty_assistant_message, parse_partial_json, to_openai_messages, to_openai_tools
 
@@ -164,7 +165,12 @@ def stream_openai_compatible(
 
                         usage = chunk.get("usage")
                         if usage:
-                            out.usage.input = usage.get("prompt_tokens", out.usage.input)
+                            # prompt_tokens 含缓存命中部分：扣掉后再记 input，避免缓存 token 被计两次。
+                            prompt_tokens = usage.get("prompt_tokens")
+                            cached_tokens = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+                            if isinstance(prompt_tokens, int):
+                                out.usage.cache_read = int(cached_tokens)
+                                out.usage.input = max(prompt_tokens - int(cached_tokens), 0)
                             out.usage.output = usage.get("completion_tokens", out.usage.output)
                             out.usage.total_tokens = usage.get("total_tokens", out.usage.total_tokens)
 
@@ -197,11 +203,13 @@ def stream_openai_compatible(
                             }
                         )
 
+                    apply_cost_safely(model, out.usage)
                     stream.push({"type": "done", "reason": out.stop_reason, "message": out})
                     stream.end(out)
         except Exception as exc:
             out.stop_reason = "error"
             out.error_message = str(exc)
+            apply_cost_safely(model, out.usage)
             stream.push({"type": "error", "reason": "error", "error": out})
             stream.end(out)
 

@@ -14,6 +14,7 @@ from pathlib import Path
 import asyncio
 import inspect
 import logging
+import time
 from typing import Awaitable, Callable
 
 from ai.overflow import estimate_context_tokens, is_context_overflow
@@ -27,6 +28,7 @@ from ai.types import (
     ToolResultMessage,
     UserMessage,
 )
+from ai.usage import UsageLedger, UsageRecord
 from agent_core import Agent, AgentEvent, AgentMessage, AgentOptions
 
 from .extensions.types import ExtensionLifecycleContext
@@ -93,6 +95,9 @@ class AgentSession:
         self.after_prompt_hooks = list(options.after_prompt_hooks)
         self.before_tool_call = options.before_tool_call
         self.after_tool_call = options.after_tool_call
+        self.usage_ledger = UsageLedger()
+        # 一次 LLM 请求的起点，用于算 latency_ms（message_start → message_end）。
+        self._request_started_at: float | None = None
         self._unsubscribe = self.agent.subscribe(self._on_agent_event)
 
     @property
@@ -244,9 +249,42 @@ class AgentSession:
 
     async def _on_agent_event(self, event: AgentEvent) -> None:
         self.store.append_event(event)
+        if event["type"] == "message_start":
+            if isinstance(event.get("message"), AssistantMessage):
+                self._request_started_at = time.monotonic()
+            return
         if event["type"] == "message_end":
             message = event["message"]
             self.store.append_context_message(message)
+            if isinstance(message, AssistantMessage):
+                self._record_usage(message)
+
+    def _record_usage(self, message: AssistantMessage) -> None:
+        """把一次调用的用量写进账本；失败只记日志，绝不打断对话。"""
+        started_at = self._request_started_at
+        self._request_started_at = None
+        latency_ms = (time.monotonic() - started_at) * 1000.0 if started_at is not None else 0.0
+
+        usage = message.usage
+        model = self.agent.state.model
+        record = UsageRecord(
+            ts=time.time(),
+            session_id=self.session_id,
+            provider=message.provider or model.provider,
+            model=message.model or model.id,
+            input_tokens=usage.input,
+            output_tokens=usage.output,
+            cache_read_tokens=usage.cache_read,
+            cache_write_tokens=usage.cache_write,
+            total_tokens=usage.total_tokens,
+            cost_usd=usage.cost.total,
+            latency_ms=round(latency_ms, 3),
+            stop_reason=message.stop_reason,
+        )
+        try:
+            self.usage_ledger.record(record)
+        except Exception as exc:
+            logger.warning("usage ledger write failed session_id=%s: %s", self.session_id, exc)
 
     async def _run_lifecycle_hooks(
         self,

@@ -68,6 +68,9 @@ class AgentSessionOptions:
     after_tool_call: Optional[
         Callable[[AfterToolCallContext, Any | None], AfterToolCallResult | None | Awaitable[AfterToolCallResult | None]]
     ] = None
+    # None 表示跟随 GAOCLAW_TRACE 环境变量；显式传 True/False 可只对本次会话开或关。
+    trace: Optional[bool] = None
+    trace_file: Optional[str | Path] = None
 
 
 @dataclass
@@ -124,6 +127,9 @@ class CreateAgentSessionOptions:
     after_tool_call: Optional[
         Callable[[AfterToolCallContext, Any | None], AfterToolCallResult | None | Awaitable[AfterToolCallResult | None]]
     ] = None
+    # None 表示跟随 GAOCLAW_TRACE 环境变量；显式传 True/False 可只对本次会话开或关。
+    trace: Optional[bool] = None
+    trace_file: Optional[str | Path] = None
 
     def resolve_model(self) -> Model:
         if self.model is not None:

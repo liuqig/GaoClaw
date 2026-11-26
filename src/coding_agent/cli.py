@@ -60,6 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--prompt", default=None, help="Prompt text (required in print mode)")
     parser.add_argument("--no-tool-events", action="store_true", help="Hide tool events in output")
+    parser.add_argument("--show-cost", action="store_true", help="Print a token/cost summary when the run ends")
     parser.add_argument(
         "--disable-workspace-resources",
         action="store_true",
@@ -129,6 +130,7 @@ async def _run_from_args(args: argparse.Namespace) -> int:
                 session=session,
                 prompt=args.prompt,
                 show_tool_events=not bool(args.no_tool_events),
+                show_cost=bool(args.show_cost),
             )
         )
     finally:

@@ -6,6 +6,7 @@ coding_agent 工厂入口。
 
 from pathlib import Path
 import inspect
+import logging
 from typing import Any, Awaitable, Callable
 
 from ai.models import get_model
@@ -19,7 +20,10 @@ from .mcp import create_mcp_proxy_tools, parse_mcp_tool_configs
 from .resources import WorkspaceResourceLoader
 from .session_store import SessionStore
 from .system_prompt import SystemPromptBuildOptions, build_system_prompt
+from .trace import Tracer, install_atexit_flush, trace_enabled_from_env
 from .types import AgentSessionOptions, CreateAgentSessionOptions
+
+logger = logging.getLogger(__name__)
 
 
 def _canonical_tool_names(tools) -> list[str]:
@@ -112,6 +116,31 @@ def _compose_lifecycle_hooks(
     return chain
 
 
+def _attach_tracer(
+    session: AgentSession,
+    enabled: bool | None,
+    trace_file: str | Path | None,
+) -> AgentSession:
+    """
+    按需挂载 Tracer：``enabled`` 为 None 时跟随 GAOCLAW_TRACE。
+
+    agent_session.py 不归本模块维护，因此 tracer 用 setattr 挂到实例上；
+    任何异常都只记 warning，绝不因为采集而让会话创建失败。
+    """
+    try:
+        if enabled is None:
+            enabled = trace_enabled_from_env()
+        if not enabled:
+            return session
+        tracer = Tracer()
+        session.subscribe(tracer.as_listener())
+        setattr(session, "_tracer", tracer)
+        install_atexit_flush(tracer, trace_file)
+    except Exception:
+        logger.warning("trace 挂载失败，本次会话不做追踪", exc_info=True)
+    return session
+
+
 def create_agent_session(options: AgentSessionOptions | CreateAgentSessionOptions) -> AgentSession:
     """
     创建 AgentSession，支持两种输入形式：
@@ -120,7 +149,7 @@ def create_agent_session(options: AgentSessionOptions | CreateAgentSessionOption
     """
 
     if isinstance(options, AgentSessionOptions):
-        return AgentSession(options)
+        return _attach_tracer(AgentSession(options), options.trace, options.trace_file)
 
     workspace = Path(options.workspace_dir)
     resources = WorkspaceResourceLoader(workspace).load() if options.load_workspace_resources else None
@@ -339,5 +368,7 @@ def create_agent_session(options: AgentSessionOptions | CreateAgentSessionOption
         after_prompt_hooks=after_prompt_hooks,
         before_tool_call=before_tool_call,
         after_tool_call=after_tool_call,
+        trace=options.trace,
+        trace_file=options.trace_file,
     )
-    return AgentSession(concrete)
+    return _attach_tracer(AgentSession(concrete), options.trace, options.trace_file)

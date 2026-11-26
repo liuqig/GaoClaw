@@ -32,11 +32,23 @@ class RunOptions:
     output: OutputFn = print
     input_fn: InputFn = input
     show_tool_events: bool = True
+    show_cost: bool = False
     exit_commands: tuple[str, ...] = field(default_factory=lambda: ("exit", "quit", ":q"))
 
 
 def _extract_assistant_text(message: AssistantMessage) -> str:
     return "".join(block.text for block in message.content if isinstance(block, TextContent)).strip()
+
+
+def format_cost_summary(session: AgentSession) -> str:
+    """本次运行的成本汇总行（调用次数 / 总 token / 总成本）。"""
+    usage = session.cumulative_usage
+    calls = sum(1 for message in session.messages if isinstance(message, AssistantMessage))
+    return (
+        f"[cost] calls={calls} total_tokens={usage['total_tokens']} "
+        f"input_tokens={usage['input_tokens']} output_tokens={usage['output_tokens']} "
+        f"cost_usd={float(usage['total_cost']):.6f}"
+    )
 
 
 async def run_print(
@@ -45,6 +57,7 @@ async def run_print(
     *,
     output: OutputFn = print,
     show_tool_events: bool = True,
+    show_cost: bool = False,
 ) -> AssistantMessage | None:
     """
     单次问答模式：
@@ -83,6 +96,8 @@ async def run_print(
     if final_assistant is not None:
         output(f"[assistant.stop_reason] {final_assistant.stop_reason}")
         output(f"[assistant.error_message] {final_assistant.error_message}")
+    if show_cost:
+        output(format_cost_summary(session))
     return final_assistant
 
 
@@ -92,6 +107,7 @@ async def run_interactive(
     input_fn: InputFn = input,
     output: OutputFn = print,
     show_tool_events: bool = True,
+    show_cost: bool = False,
     exit_commands: tuple[str, ...] = ("exit", "quit", ":q"),
 ) -> None:
     """
@@ -107,6 +123,8 @@ async def run_interactive(
         bare = text.lstrip("/")
         if bare in exit_commands:
             output("Bye.")
+            if show_cost:
+                output(format_cost_summary(current_session))
             return
         if not text:
             continue
@@ -226,6 +244,7 @@ async def run(options: RunOptions) -> AssistantMessage | None:
             options.prompt,
             output=options.output,
             show_tool_events=options.show_tool_events,
+            show_cost=options.show_cost,
         )
 
     if options.mode == "rpc":
@@ -237,6 +256,7 @@ async def run(options: RunOptions) -> AssistantMessage | None:
         input_fn=options.input_fn,
         output=options.output,
         show_tool_events=options.show_tool_events,
+        show_cost=options.show_cost,
         exit_commands=options.exit_commands,
     )
     return None

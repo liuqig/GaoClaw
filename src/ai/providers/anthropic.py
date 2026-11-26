@@ -17,6 +17,7 @@ import httpx
 
 from ..env_api_keys import get_env_api_key
 from ..event_stream import AssistantMessageEventStream
+from ..pricing import apply_cost_safely
 from ..types import Context, Model, SimpleStreamOptions, StreamOptions, TextContent, ThinkingContent, ToolCall
 from ._common import empty_assistant_message, parse_partial_json, to_anthropic_messages, to_anthropic_tools
 
@@ -104,6 +105,9 @@ def stream_anthropic(
                             out.response_id = message.get("id")
                             usage = message.get("usage", {})
                             out.usage.input = usage.get("input_tokens", out.usage.input)
+                            # Anthropic 的 input_tokens 不含缓存部分，缓存命中/写入单独给。
+                            out.usage.cache_read = usage.get("cache_read_input_tokens", out.usage.cache_read)
+                            out.usage.cache_write = usage.get("cache_creation_input_tokens", out.usage.cache_write)
 
                         elif current_event == "content_block_start":
                             current_index = data.get("index", 0)
@@ -211,11 +215,13 @@ def stream_anthropic(
                             out.stop_reason = _map_stop_reason(delta.get("stop_reason"))
                             out.usage.output = usage.get("output_tokens", out.usage.output)
 
+                    apply_cost_safely(model, out.usage)
                     stream.push({"type": "done", "reason": out.stop_reason, "message": out})
                     stream.end(out)
         except Exception as exc:
             out.stop_reason = "error"
             out.error_message = str(exc)
+            apply_cost_safely(model, out.usage)
             stream.push({"type": "error", "reason": "error", "error": out})
             stream.end(out)
 
