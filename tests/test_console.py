@@ -14,7 +14,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from coding_agent import trace_report, usage_report
-from coding_agent.console import ensure_utf8_stdout
+from coding_agent.console import ensure_utf8_console, ensure_utf8_stderr, ensure_utf8_stdout
 
 
 class _Recorder:
@@ -51,19 +51,37 @@ class EnsureUtf8StdoutTests(unittest.TestCase):
 
     def test_usage_report_main_reconfigures_stdout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
-            with patch.object(usage_report, "ensure_utf8_stdout") as mocked, redirect_stdout(io.StringIO()):
+            with patch.object(usage_report, "ensure_utf8_console") as mocked, redirect_stdout(io.StringIO()):
                 code = usage_report.main(["--file", str(Path(tmp_dir) / "usage.jsonl")])
         self.assertEqual(code, 0)
         mocked.assert_called_once_with()
 
     def test_trace_report_main_reconfigures_stdout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
-            with patch.object(trace_report, "ensure_utf8_stdout") as mocked, redirect_stdout(
+            with patch.object(trace_report, "ensure_utf8_console") as mocked, redirect_stdout(
                 io.StringIO()
             ), redirect_stderr(io.StringIO()):
                 code = trace_report.main(["--file", str(Path(tmp_dir) / "missing.jsonl")])
         self.assertEqual(code, 1)
         mocked.assert_called_once_with()
+
+    def test_stderr_reconfigured_to_utf8(self) -> None:
+        stream = _Recorder()
+        ensure_utf8_stderr(stream)  # type: ignore[arg-type]
+        self.assertEqual(stream.calls, [{"encoding": "utf-8"}])
+
+    def test_stderr_defaults_to_sys_stderr(self) -> None:
+        stream = _Recorder()
+        with patch.object(sys, "stderr", stream):
+            ensure_utf8_stderr()
+        self.assertEqual(stream.calls, [{"encoding": "utf-8"}])
+
+    def test_console_covers_both_streams(self) -> None:
+        out, err = _Recorder(), _Recorder()
+        with patch.object(sys, "stdout", out), patch.object(sys, "stderr", err):
+            ensure_utf8_console()
+        self.assertEqual(out.calls, [{"encoding": "utf-8"}])
+        self.assertEqual(err.calls, [{"encoding": "utf-8"}])
 
 
 if __name__ == "__main__":

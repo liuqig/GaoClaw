@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     依次执行：
-      STEP 1  全量测试（181 个）
+      STEP 1  全量测试（184 个）
       STEP 2  准备离线环境（临时目录 + 演示用 models.yaml）
       STEP 3  一次真实 agent loop，主模型 401 -> 备用模型接管
       STEP 4  trace 树

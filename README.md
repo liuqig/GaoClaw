@@ -8,7 +8,7 @@ LLM 应用真正难的从来不是"调通一次 API"，而是调通之后的事�
 
 GaoClaw 是一个能跑的编程 Agent（读文件、写文件、跑命令、多轮工具调用、会话持久化与分叉），但它真正花力气的地方是**可运营性**：模型表在 YAML 里而不是代码里，成本在 provider 层就记进账本，每次调用自动折成 span 树，主模型 401/429/5xx 时按策略切备用模型且绝不重复输出。
 
-判断依据不是自述，是仓库里 181 个测试和本文档每一条命令的实际输出。
+判断依据不是自述，是仓库里 184 个测试和本文档每一条命令的实际输出。
 
 ## 来源说明（请先读这一段）
 
@@ -307,7 +307,7 @@ powershell -File scripts\demo.ps1
 ========================================================================
 STEP 1  全量测试 (pytest tests -q)
 ========================================================================
-181 passed in 5.84s
+184 passed in 6.03s
 
 ========================================================================
 STEP 3  一次真实 agent loop：主模型 401 -> 备用模型接管（离线假 provider）
@@ -346,10 +346,10 @@ STEP 3  一次真实 agent loop：主模型 401 -> 备用模型接管（离线�
 实测输出：
 
 ```
-181 passed in 5.84s
+184 passed in 6.03s
 ```
 
-- 181 个测试，零告警（`pytest -q` 无 warning 汇总行）。
+- 184 个测试，零告警（`pytest -q` 无 warning 汇总行）。
 - `.github/workflows/ci.yml`：GitHub Actions 矩阵覆盖 **Python 3.10 / 3.11 / 3.12**，每次 push 到 `main` 与每个 PR 都跑 `pytest tests -q`。
 
 测试分布（按关注点）：路由与故障转移 41 个；可观测性与配置 78 个（`test_trace` / `test_usage_ledger` / `test_pricing` / `test_usage_report` / `test_model_catalog`）；其余覆盖 agent loop、会话持久化、工具、CLI、MCP、IM。
@@ -400,7 +400,7 @@ GaoClaw/
 │       ├── feishu_longconn.py   #   长连接
 │       ├── session_router.py    #   频道 → 会话路由
 │       └── memory.py            #   长期记忆
-├── tests/                       # 181 个测试
+├── tests/                       # 184 个测试
 ├── examples/                    # 从简到繁的示例脚本
 └── docs/
     ├── 00_文件总览.md            # 教学文档总览
