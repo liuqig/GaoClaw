@@ -1,6 +1,6 @@
 # 路线图
 
-GaoClaw 目前是 **Beta**（`0.3.0.dev0`），仍在开发中，作者会持续更新。这份路线图不是承诺书：优先级会随 Issue 和实际使用反馈调整，动代码之前先改这里。
+GaoClaw 目前是 **Beta**（`0.4.0.dev0`），仍在开发中，作者会持续更新。这份路线图不是承诺书：优先级会随 Issue 和实际使用反馈调整，动代码之前先改这里。
 
 - 已发布版本与逐条变更：见 [CHANGELOG.md](CHANGELOG.md)
 - 想影响这个列表：开一个 [Issue](https://github.com/liuqig/GaoClaw/issues)（Bug 用 bug_report 模板，需求用 feature_request 模板），写清「你现在的做法为什么不行」
@@ -14,7 +14,8 @@ GaoClaw 目前是 **Beta**（`0.3.0.dev0`），仍在开发中，作者会持续
 - [x] **成本核算与用量账本** —— `src/ai/pricing.py`、`src/ai/usage.py`、`src/coding_agent/usage_report.py`，provider 层记账，`gaoclaw-usage` 按 model/day/session 聚合
 - [x] **结构化追踪** —— `src/coding_agent/trace.py`、`trace_report.py`，事件总线挂载，`turn` / `llm_call` / `tool_call` span 树
 - [x] **多模型路由与故障转移** —— `src/ai/router.py`，401/429/5xx/超时/连接失败切备用模型，已交付内容绝不重试
-- [x] **工程质量** —— 184 个测试全绿零告警、GitHub Actions 矩阵（Python 3.10/3.11/3.12）、离线 demo（不需要 API key）、四个控制台入口、中文 Windows 编码收尾
+- [x] **工程质量** —— 244 个测试全绿零告警、GitHub Actions 矩阵（Python 3.10/3.11/3.12）、离线 demo（不需要 API key）、四个控制台入口、中文 Windows 编码收尾
+- [x] **HTTP API 层** —— `src/api/`（可选 extra `[api]`，入口 `gaoclaw-api`），9 个端点、Bearer 鉴权、服务端强制只读、SSE 流式、进程内会话池与 `/tree` + `/fork` 分叉，参考 [`docs/API.md`](docs/API.md)，部署见 [`docs/DEPLOY.md`](docs/DEPLOY.md)
 
 ## 下一步计划
 
@@ -42,6 +43,15 @@ GaoClaw 目前是 **Beta**（`0.3.0.dev0`），仍在开发中，作者会持续
 | 更多 IM 平台适配 | 中等 | 只实现了飞书（webhook + 长连接） | 抽出平台无关的 `IMAdapter` 契约（`send_card` / `update_text` / `send_text`），补钉钉 / 企业微信 / Slack | 新增平台不改 `IMService` 主流程，只加一个 adapter 与一份测试 |
 | 追踪导出（OTLP） | 中等 | span 是自定义 JSONL，字段语义对齐 OTel（span / parent / attributes / 起止时间），但没有 exporter，无法与外部 APM 串联 | 加一个可选的 OTLP exporter，把现有 span 结构映射成 OTel span，`GAOCLAW_TRACE_EXPORT=otlp` 开关控制 | 打开开关后能把 span 推到本地 collector；关闭时零额外依赖 |
 
+### P2 · HTTP API 后续（先把单实例这件事说清，再谈扩展）
+
+| 事项 | 难度 | 现状 | 要做什么 | 完成标准 |
+|------|------|------|----------|----------|
+| 请求级速率限制 | 中等 | 没有任何限流：请求进多少就排队处理多少，也没有按 key / 按 IP 的配额。一次误写的循环脚本可以把进程和上游配额一起打满 | 在 `src/api/` 加一层可配置的限流（固定窗口或令牌桶），维度至少支持「全局」与「每 API key」，超限返回 `429` 并带 `Retry-After` | 压测下超过阈值的请求拿到 `429` 而不是排队；新增测试覆盖「限流窗口过期后恢复」 |
+| 多用户 API Key | 中等 | 只有一个 `GAOCLAW_API_KEY`，等于只有一个身份：账本、会话池、工作区全是共享的 | 支持一组 key（key → 名称/配额），并把 key 身份带进账本与会话归属；轮换与吊销不改代码 | 两个不同 key 的请求在 `/v1/usage` 里可区分；吊销后该 key 立即 `401` |
+| Prometheus metrics | 简单 | 只有 `/healthz` 一个布尔式探活，拿不到 QPS、延迟分布、错误率、在途会话数 | 暴露 `/metrics`（Prometheus 文本格式），至少给请求计数、延迟直方图、错误计数、会话池占用 | 本地 Prometheus 能抓到指标并画出请求量与 p95 延迟 |
+| OpenAPI 客户端 SDK 生成 | 简单 | `/openapi.json` 已经可用，但调用方仍要自己手写客户端 | 用 `openapi-generator` 之类的工具从 `/openapi.json` 生成 Python / TypeScript 客户端，纳入 CI 并随版本发布 | 生成物能直接跑通「探活 → 列模型 → 一次 chat」三步；接口变更后 CI 能发现生成物过期 |
+
 ## 暂不支持 / 已知边界
 
 这一节是诚实披露，不是待办清单。里面的每一条都是**当前实现的真实状态**，别按生产级系统的预期使用。
@@ -57,3 +67,5 @@ GaoClaw 目前是 **Beta**（`0.3.0.dev0`），仍在开发中，作者会持续
 | **首字节后不再故障转移** | 这是「不重复输出」的取舍：一次尝试只要已向下游交付过事件就不换模型重试，因此「主模型慢到吐出半个字才挂」的场景不会转移，用户会看到半截内容后报错。详见 [docs/DESIGN.md](docs/DESIGN.md) |
 | **飞书桥接离线不可验证** | 需要真实飞书应用凭据，CI 里没有端到端覆盖；离线 demo 只覆盖 CLI 路径 |
 | **模型单价需要自己维护** | `models.yaml` 的 `cost` 是手写常量，上游调价不会自动同步，账本金额的准确性取决于这份表 |
+| **HTTP API 是单实例** | 没有共享状态、没有分布式锁：会话池在进程内存里（受 `GAOCLAW_MAX_SESSIONS` 约束），账本只反映本进程写的那份。起多个副本就是多份互不可见的会话与用量，不是水平扩容 |
+| **重启后内存会话要靠 `session_id` 从磁盘恢复** | 会话历史本身落盘（`<workspace>/.gaoclaw/sessions/<id>/`），所以重启后带上原来的 `session_id` 就能接着聊；但进程内未落盘的状态不会恢复，重启瞬间正在跑的请求会直接断开 |

@@ -13,6 +13,19 @@
 
 计划中的变更全部登记在 [ROADMAP.md](ROADMAP.md)，按优先级和难度排列。落地时会把条目从这里移动到对应版本段。
 
+## [0.4.0.dev0] - 2026-11-27
+
+### 新增
+
+- **HTTP API 层**（`src/api/`，可选依赖 `[api]`）：把编程 Agent 包成一层 FastAPI 服务，共 **9 个端点**——`GET /healthz`（免鉴权探活）、`GET /v1/models`、`POST /v1/chat`、`POST /v1/chat/stream`、`GET /v1/sessions`、`GET /v1/sessions/{id}`、`GET /v1/sessions/{id}/tree`、`POST /v1/sessions/{id}/fork`、`GET /v1/usage`。除 `/healthz` 外全部要求 `Authorization: Bearer $GAOCLAW_API_KEY`；未配置 `GAOCLAW_API_KEY` 时服务拒绝启动，不会以无鉴权的方式跑起来。
+- **服务端强制的只读模式**：`GAOCLAW_READ_ONLY` 默认 `true`，`write` / `edit` / `bash` 在工具执行前被拒绝（Agent 收到工具错误并继续对话，不是整个请求 500），请求体里传任何字段都无法覆盖它。
+- **SSE 流式**：`POST /v1/chat/stream` 按 `data: {...}\n\n` 逐条转发 agent 事件（`session` / `agent_start` / `turn_start` / `message_start` / `message_update` / `message_end` / `tool_execution_start` / `tool_execution_update` / `tool_execution_end` / `turn_end` / `agent_end` / `done`），最后一条 `done` 带本次运行的 `usage` 与 `cost`。
+- **进程内会话池与会话分叉**：`session_id` 可跨请求复用，不传则新建；`/v1/sessions/{id}/tree` 暴露 entry 的父子关系，`/v1/sessions/{id}/fork` 从任意 entry 分出新会话，原会话不受影响。
+- **自动文档**：FastAPI 自带 `/docs`（Swagger UI）与 `/openapi.json`，接口参考不需要手写。
+- **文档**：新增 [`docs/API.md`](docs/API.md)（中文 API 参考手册）与 [`docs/DEPLOY.md`](docs/DEPLOY.md)（部署到云服务器）；`README.md` / `README.en.md` 增补「HTTP API」「部署上云」两节，架构图加入可选 API 层，项目结构补 `src/api/`、`Dockerfile`、`docker-compose.yml`。
+- **版本号**：`pyproject.toml` 从 `0.3.0.dev0` 升到 `0.4.0.dev0`（新增可选 extra 与一个控制台入口，不影响四层核心）。
+- **测试**：244 个测试全绿、零告警（相对 `0.3.0.dev0` 的 184 个，新增 60 个，覆盖 API 基础层与对话/流式端点）。
+
 ## [0.3.0.dev0] - 2026-11-27
 
 本次改造的主线是**可运营性**：模型表离开代码、成本在 provider 层就记进账本、每次调用折成 span 树、主模型故障时按策略切换。骨架四层（`src/ai/`、`src/agent_core/`、`src/coding_agent/`、`src/im/`）来自上游 XingClaw v0.2.0，详见文末。
@@ -49,5 +62,6 @@
 
 上游 **XingClaw v0.2.0** 的基线版本：四层骨架、内置工具、会话持久化与分叉、飞书桥接，以及逐层讲解的中文教学文档。GaoClaw 的 [Apache-2.0](LICENSE) 只覆盖本项目新增和修改的代码，来源与许可证边界见 [README.md](README.md) 的「来源说明」与 [NOTICE](NOTICE)。
 
-[Unreleased]: https://github.com/liuqig/GaoClaw/compare/v0.3.0.dev0...HEAD
+[Unreleased]: https://github.com/liuqig/GaoClaw/compare/v0.4.0.dev0...HEAD
+[0.4.0.dev0]: https://github.com/liuqig/GaoClaw/releases/tag/v0.4.0.dev0
 [0.3.0.dev0]: https://github.com/liuqig/GaoClaw/releases/tag/v0.3.0.dev0

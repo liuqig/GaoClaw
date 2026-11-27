@@ -8,11 +8,11 @@
 [![Status](https://img.shields.io/badge/status-beta-orange)](ROADMAP.md)
 [![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md)
 
-> 🚧 **Work in progress · v0.3.0.dev0 · Beta**
+> 🚧 **Work in progress · v0.4.0.dev0 · Beta**
 >
 > This is an actively evolving project, **not a final release**. Internal APIs may still change. Development continues; breaking changes get recorded in [CHANGELOG.md](CHANGELOG.md).
 >
-> That said, everything described below is already implemented and every command runs. 184 green tests are the floor, not the aspiration.
+> That said, everything described below is already implemented and every command runs. 244 green tests are the floor, not the aspiration.
 
 ## In one line
 
@@ -34,6 +34,8 @@ The hard part of an LLM application was never "get one API call working." It's w
 - [Architecture](#architecture)
 - [Highlights](#highlights)
 - [Quick start](#quick-start)
+- [HTTP API](#http-api)
+- [Deployment](#deployment)
 - [Observability demo](#observability-demo)
 - [Configuration](#configuration)
 - [Who it's for / what you can learn](#who-its-for--what-you-can-learn)
@@ -44,12 +46,20 @@ The hard part of an LLM application was never "get one API call working." It's w
 
 ## Architecture
 
-Four layers plus one cross-cutting operability layer.
+Four layers, one cross-cutting operability layer, and one optional HTTP API layer.
 
-**The cross-cutting layer does not invade the core: it attaches through the event bus, the provider boundary, and configuration files.**
+**The cross-cutting layer does not invade the core: it attaches through the event bus, the provider boundary, and configuration files.** **The API layer is optional**: it exists only when the `[api]` extra is installed, and the core runtime dependencies stay at `httpx` + `pyyaml`.
 
 ```mermaid
 flowchart TD
+    subgraph API["Optional layer · api — HTTP API ([api] extra)"]
+        App["FastAPI app<br/>9 endpoints"]
+        Auth["Bearer auth<br/>GAOCLAW_API_KEY"]
+        ReadOnly["Read-only guard<br/>enforced server-side"]
+        Pool["In-process session pool"]
+        Stream["SSE event relay"]
+    end
+
     subgraph L4["Layer 4 · im — Feishu bridge"]
         IMService["IMService"]
         FeishuAdapter["Feishu adapter<br/>Webhook / long connection"]
@@ -107,6 +117,12 @@ flowchart TD
     Memory --> IMService
     BuiltinTools --> Factory
     Plugins --> Factory
+    App --> Auth
+    Auth --> ReadOnly
+    ReadOnly --> Pool
+    Pool --> Factory
+    Stream -.-> EventBus
+    Pool --> Stream
 ```
 
 Three attachment points define the character of this design:
@@ -247,7 +263,7 @@ That includes an end-to-end acceptance test: it drives the **real `agent_core.ag
 
 ### Engineering quality
 
-- **184 tests, all green, zero warnings** (`pytest -q` emits no warning summary line).
+- **244 tests, all green, zero warnings** (`pytest -q` emits no warning summary line).
 - **GitHub Actions matrix** across Python 3.10 / 3.11 / 3.12, running `pytest tests -q` on every push to `main` and every PR.
 - This pass fixed **5 previously failing tests** (by fixing the implementation, not by loosening assertions) and **1 real bug**: in `src/im/service.py`, when the streaming card's placeholder send failed, the reply was neither patched into the card nor sent as a separate message — the user received nothing at all. It now falls back to a normal send.
 - Also fixed: double-billing of cached tokens in the OpenAI-compatible provider, and mojibake from report CLIs on Chinese Windows (stdout is now forced to UTF-8).
@@ -283,7 +299,7 @@ Actual results from all three:
 
 ```
 # 1.
-184 passed in 5.39s
+244 passed in 9.53s
 
 # 3.
 分组              | 调用次数 | 输入 token | 输出 token | 缓存读 | 缓存写 | 成本(USD)
@@ -301,6 +317,71 @@ To actually run an agent against a live model:
 ```
 
 On Windows you can also launch via `.\dev.ps1 -Mode cli` / `.\dev.ps1 -Mode im` — it reads `.env.ps1` and translates `GAOCLAW_PROVIDER` / `GAOCLAW_MODEL_ID` / `FEISHU_*` into CLI arguments.
+
+### Running the HTTP API (optional)
+
+```powershell
+# 1) Install the API extra (FastAPI + uvicorn; core dependencies unchanged)
+.\.venv\Scripts\python.exe -m pip install -e ".[api]"
+
+# 2) Set an access key (without one the server refuses to start rather than running unauthenticated)
+$env:GAOCLAW_API_KEY = "your-api-key"
+
+# 3) Start it (examples use 127.0.0.1:8000)
+.\.venv\Scripts\gaoclaw-api.exe
+
+# 4) Liveness check (the only endpoint that skips auth)
+curl.exe http://127.0.0.1:8000/healthz
+```
+
+```json
+{"status":"ok","version":"0.4.0.dev0","read_only":true,"provider":"anthropic","model_id":"claude-sonnet-4-5"}
+```
+
+## HTTP API
+
+`src/api/` wraps the coding agent in an HTTP service with **9 endpoints**: liveness, model catalog, non-streaming chat, SSE streaming chat, and sessions (list / detail / tree / fork) plus usage aggregation.
+
+- Every endpoint except `/healthz` requires `Authorization: Bearer $GAOCLAW_API_KEY`.
+- **Read-only mode is on by default and enforced server-side**: nothing in a request body can override `GAOCLAW_READ_ONLY`.
+- Sessions are trees, so `/tree` + `/fork` let you branch off any point in the history.
+- FastAPI ships `/docs` (Swagger UI) and `/openapi.json`, so the reference is generated, not hand-written.
+
+```bash
+curl -s http://127.0.0.1:8000/v1/chat \
+  -H "Authorization: Bearer your-api-key" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "Describe what this repository does in one sentence."}'
+```
+
+```json
+{
+  "session_id": "session_9f3a1c07b2d4",
+  "text": "GaoClaw is an asynchronous AI coding-agent framework built from scratch in Python.",
+  "stop_reason": "stop",
+  "usage": {"input": 1200, "output": 120, "cache_read": 0, "cache_write": 0, "total_tokens": 1320},
+  "cost": 0.0054
+}
+```
+
+The full reference — auth, read-only mode, per-endpoint fields, the SSE event table with a ready-to-paste httpx client, error codes, known limitations — is in [`docs/API.md`](docs/API.md) (Chinese).
+
+> It is a **single-instance** service: the session pool lives in process memory and the ledger covers only what this process wrote. Don't treat it as a distributed system.
+
+## Deployment
+
+The repo ships a `Dockerfile` and `docker-compose.yml`; it also runs fine on a single Alibaba Cloud lightweight server.
+
+- The image installs only the `[api]` extra and starts `gaoclaw-api`.
+- Secrets go through environment variables (`GAOCLAW_API_KEY` / `ANTHROPIC_API_KEY`) — never baked into the image.
+- Before exposing it publicly, decide whether to disable `/docs` and `/openapi.json`, and put a reverse proxy with rate limiting in front.
+
+```bash
+docker compose up -d
+curl http://127.0.0.1:8000/healthz
+```
+
+Step-by-step instructions (server sizing, security groups, systemd, reverse proxy, logs and upgrades) are in [`docs/DEPLOY.md`](docs/DEPLOY.md) (Chinese).
 
 ## Observability demo
 
@@ -434,6 +515,8 @@ Read directly by the code:
 
 Read by `dev.ps1` and translated into CLI arguments (**not** read by `src/`): `GAOCLAW_PROVIDER`, `GAOCLAW_MODEL_ID`, `FEISHU_APP_ID`, `FEISHU_APP_SECRET`, `FEISHU_VERIFY_TOKEN`.
 
+The HTTP API layer additionally reads `GAOCLAW_API_KEY`, `GAOCLAW_READ_ONLY`, `GAOCLAW_WORKSPACE`, and `GAOCLAW_MAX_SESSIONS`; see the environment variable section of [`docs/API.md`](docs/API.md#10-环境变量) (Chinese).
+
 ## Who it's for / what you can learn
 
 **Audience**: **learners** who want to understand how an LLM agent is actually assembled, and **interviewers** who will probe implementation details. You don't need to be an async expert, but you should be able to read Python.
@@ -455,12 +538,14 @@ Layer-by-layer Chinese teaching notes live in [`docs/00_文件总览.md`](docs/0
 
 ## Project layout
 
-Key files only (126 files total: 57 `.py` under `src/`, 17 under `tests/`; full listing in [`docs/00_文件总览.md`](docs/00_文件总览.md)):
+Key files only (full listing in [`docs/00_文件总览.md`](docs/00_文件总览.md)):
 
 ```
 GaoClaw/
 ├── models.yaml                  # Model catalog + routing section (change models here)
-├── pyproject.toml               # Deps, 4 console entry points, pytest config
+├── pyproject.toml               # Deps, console entry points, pytest config ([api] optional extra)
+├── Dockerfile                   # API service image (installs the [api] extra only)
+├── docker-compose.yml           # One-command local / single-host service
 ├── .github/workflows/ci.yml     # Three-version test matrix
 ├── dev.ps1 / dev.sh             # Local launchers (cli / im modes)
 ├── scripts/
@@ -492,18 +577,19 @@ GaoClaw/
 │   │   ├── cli.py / runner.py   #   Command line and run modes
 │   │   ├── extensions/          #   Extensions and Skills
 │   │   └── mcp/                 #   MCP tool proxy
-│   └── im/                      # Layer 4: Feishu bridge
-│       ├── service.py           #   IMService core
-│       ├── feishu.py            #   Webhook adapter
-│       ├── feishu_longconn.py   #   Long connection
-│       ├── session_router.py    #   Channel → session routing
-│       └── memory.py            #   Long-term memory
-├── tests/                       # 184 tests
+│   ├── im/                      # Layer 4: Feishu bridge
+│   │   ├── service.py           #   IMService core
+│   │   ├── feishu.py            #   Webhook adapter
+│   │   ├── feishu_longconn.py   #   Long connection
+│   │   ├── session_router.py    #   Channel → session routing
+│   │   └── memory.py            #   Long-term memory
+│   └── api/                     # Optional layer: HTTP API service ([api] extra, not part of the four core layers)
+├── tests/                       # 244 tests
 ├── examples/                    # Example scripts, simple to advanced
-└── docs/                        # Layer-by-layer teaching docs + DESIGN.md
+└── docs/                        # Layer-by-layer teaching docs + DESIGN.md + API.md / DEPLOY.md
 ```
 
-Four console entry points (available after `pip install -e`):
+Four console entry points (available after `pip install -e`; installing the `[api]` extra adds a fifth, `gaoclaw-api.exe`):
 
 ```powershell
 Get-ChildItem .venv\Scripts\gaoclaw* | Select-Object -ExpandProperty Name
@@ -516,7 +602,7 @@ gaoclaw-usage.exe
 gaoclaw.exe
 ```
 
-Runtime dependencies are just **`httpx` + `pyyaml`**; the Feishu SDK `lark-oapi` is an optional extra (`pip install -e ".[feishu]"`).
+Runtime dependencies are just **`httpx` + `pyyaml`**; the Feishu SDK `lark-oapi` is an optional extra (`pip install -e ".[feishu]"`), and the API layer's FastAPI + uvicorn is an optional extra too (`pip install -e ".[api]"`) — skip it and the four core layers are unaffected.
 
 ## Known limitations
 
@@ -532,6 +618,7 @@ Listed honestly, so you don't discover them the hard way. **This is not a produc
 | **No cross-call circuit breaker** | `max_attempts` is a budget for **one call only**. While an upstream stays down, every new request still hits the primary first and pays the timeout / rate-limit latency each time. |
 | **Feishu bridge unverified offline** | Requires real Feishu app credentials; no offline end-to-end test. |
 | **No ledger rotation** | `usage.jsonl` and `trace.jsonl` are unbounded appends; they grow forever in long-running use. |
+| **The HTTP API is single-instance** | The session pool lives in process memory and the ledger covers only this process's writes; after a restart, sessions come back from disk by `session_id`, while anything not yet persisted in memory does not. See [`docs/API.md`](docs/API.md) (Chinese). |
 
 Open items are prioritized in [ROADMAP.md](ROADMAP.md); the full design rationale (what was chosen and what was rejected) is in [`docs/DESIGN.md`](docs/DESIGN.md).
 
@@ -547,7 +634,7 @@ The current P0 is **ledger accuracy** — making the already-claimed capabilitie
 
 PRs and issues are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before you start; the code of conduct is [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md); report security issues privately per [SECURITY.md](SECURITY.md) rather than opening a public issue.
 
-The bar is explicit: **`pytest tests -q` must report 184 passed with zero warnings**, and CI verifies it on Python 3.10 / 3.11 / 3.12.
+The bar is explicit: **`pytest tests -q` must report 244 passed with zero warnings**, and CI verifies it on Python 3.10 / 3.11 / 3.12.
 
 ### License and credits
 

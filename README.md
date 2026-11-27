@@ -8,11 +8,11 @@
 [![Status](https://img.shields.io/badge/status-beta-orange)](ROADMAP.md)
 [![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md)
 
-> 🚧 **开发中 · v0.3.0.dev0 · Beta**
+> 🚧 **开发中 · v0.4.0.dev0 · Beta**
 >
 > 这是一个正在迭代的工程，**不是最终版**，内部 API 仍可能变动。作者会持续更新，接口调整会记在 [CHANGELOG.md](CHANGELOG.md)。
 >
-> 但下面写的每条能力都已经实现，每条命令都能跑通——184 个测试全绿就是这条底线的证据。
+> 但下面写的每条能力都已经实现，每条命令都能跑通——244 个测试全绿就是这条底线的证据。
 
 ## 一句话
 
@@ -34,6 +34,8 @@ LLM 应用真正难的从来不是"调通一次 API"，而是调通之后的事�
 - [架构](#架构)
 - [项目亮点](#项目亮点)
 - [快速开始](#快速开始)
+- [HTTP API](#http-api)
+- [部署上云](#部署上云)
 - [可观测性演示](#可观测性演示)
 - [配置说明](#配置说明)
 - [适合谁看 / 能学到什么](#适合谁看--能学到什么)
@@ -44,12 +46,20 @@ LLM 应用真正难的从来不是"调通一次 API"，而是调通之后的事�
 
 ## 架构
 
-四层骨架 + 一个横切的可运营性层。
+四层骨架 + 一个横切的可运营性层 + 一层可选的 HTTP API。
 
-**横切层不侵入内核：它通过事件总线、provider 边界和配置文件接入。**
+**横切层不侵入内核：它通过事件总线、provider 边界和配置文件接入。** **API 层是可选的**：只在装了 `[api]` extra 时才存在，核心运行时依赖仍然只有 `httpx` + `pyyaml`。
 
 ```mermaid
 flowchart TD
+    subgraph API["可选层 · api —— HTTP API（[api] extra）"]
+        App["FastAPI 应用<br/>9 个端点"]
+        Auth["Bearer 鉴权<br/>GAOCLAW_API_KEY"]
+        ReadOnly["只读守卫<br/>服务端强制"]
+        Pool["进程内会话池"]
+        Stream["SSE 事件转发"]
+    end
+
     subgraph L4["第 4 层 · im —— 飞书桥接"]
         IMService["IMService"]
         FeishuAdapter["飞书适配器<br/>Webhook / 长连接"]
@@ -107,6 +117,12 @@ flowchart TD
     Memory --> IMService
     BuiltinTools --> Factory
     Plugins --> Factory
+    App --> Auth
+    Auth --> ReadOnly
+    ReadOnly --> Pool
+    Pool --> Factory
+    Stream -.-> EventBus
+    Pool --> Stream
 ```
 
 三个接入点决定了这套架构的性质：
@@ -247,7 +263,7 @@ spans=6  duration=366.8ms  llm_calls=2  tool_calls=1  tokens=3080  cost=$0.00346
 
 ### 工程质量
 
-- **184 个测试全绿，零告警**（`pytest -q` 无 warning 汇总行）。
+- **244 个测试全绿，零告警**（`pytest -q` 无 warning 汇总行）。
 - **GitHub Actions 矩阵**覆盖 Python 3.10 / 3.11 / 3.12，每次 push 到 `main` 与每个 PR 都跑 `pytest tests -q`。
 - 本次改造修了 **5 个原本失败的测试**（修实现而不是放宽断言）和 **1 个真 bug**：`src/im/service.py` 流式卡片占位发送失败时，回复既不更新到卡片、也不另发消息，用户什么都收不到——现在占位失败会回落到正常发送。
 - 还修了 OpenAI 兼容 provider 的缓存 token 双重计费，以及中文 Windows 下报告类 CLI 的输出乱码（统一切 UTF-8 stdout）。
@@ -283,7 +299,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\demo.ps1
 
 ```
 # ①
-184 passed in 5.39s
+244 passed in 9.53s
 
 # ③
 分组              | 调用次数 | 输入 token | 输出 token | 缓存读 | 缓存写 | 成本(USD)
@@ -301,6 +317,71 @@ claude-sonnet-4-5 |        4 |       5400 |        840 |      0 |      0 |  0.02
 ```
 
 Windows 上也可以用 `.\dev.ps1 -Mode cli` / `.\dev.ps1 -Mode im` 启动——它会读 `.env.ps1` 并把 `GAOCLAW_PROVIDER` / `GAOCLAW_MODEL_ID` / `FEISHU_*` 转成 CLI 参数。
+
+### 跑一层 HTTP API（可选）
+
+```powershell
+# 1) 装 API extra（FastAPI + uvicorn；核心依赖不变）
+.\.venv\Scripts\python.exe -m pip install -e ".[api]"
+
+# 2) 配一个访问密钥（不配则拒绝启动，不会裸奔）
+$env:GAOCLAW_API_KEY = "your-api-key"
+
+# 3) 起服务（示例用 127.0.0.1:8000）
+.\.venv\Scripts\gaoclaw-api.exe
+
+# 4) 探活（唯一免鉴权的端点）
+curl.exe http://127.0.0.1:8000/healthz
+```
+
+```json
+{"status":"ok","version":"0.4.0.dev0","read_only":true,"provider":"anthropic","model_id":"claude-sonnet-4-5"}
+```
+
+## HTTP API
+
+`src/api/` 把编程 Agent 包成一层 HTTP 服务，**9 个端点**：探活、模型目录、非流式对话、SSE 流式对话、会话列表 / 详情 / 树 / 分叉、用量聚合。
+
+- 除 `/healthz` 外全部要 `Authorization: Bearer $GAOCLAW_API_KEY`。
+- **只读默认开启且由服务端强制**：请求体里传什么都不能覆盖 `GAOCLAW_READ_ONLY`。
+- 会话是树，`/tree` + `/fork` 可以回到历史上任意一个节点重开分支。
+- FastAPI 自带 `/docs`（Swagger UI）与 `/openapi.json`，不用手写接口文档。
+
+```bash
+curl -s http://127.0.0.1:8000/v1/chat \
+  -H "Authorization: Bearer your-api-key" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "用一句话说明这个仓库在做什么"}'
+```
+
+```json
+{
+  "session_id": "session_9f3a1c07b2d4",
+  "text": "GaoClaw 是一个用 Python 从零实现的异步 AI 编程 Agent 框架。",
+  "stop_reason": "stop",
+  "usage": {"input": 1200, "output": 120, "cache_read": 0, "cache_write": 0, "total_tokens": 1320},
+  "cost": 0.0054
+}
+```
+
+完整参考（鉴权、只读模式、逐端点字段、SSE 事件表与 httpx 客户端、错误码、已知限制）见 [`docs/API.md`](docs/API.md)。
+
+> 它是**单实例**服务：会话池在进程内存里，账本也是本进程写的那份。别按分布式系统的预期用它。
+
+## 部署上云
+
+仓库自带 `Dockerfile` 与 `docker-compose.yml`，也可以直接跑在阿里云轻量应用服务器上。
+
+- 镜像只装 `[api]` extra，入口 `gaoclaw-api`。
+- 密钥一律走环境变量（`GAOCLAW_API_KEY` / `ANTHROPIC_API_KEY`），不要写进镜像。
+- 公网暴露前请确认 `/docs`、`/openapi.json` 是否要关，以及要不要在前面加一层反向代理与限流。
+
+```bash
+docker compose up -d
+curl http://127.0.0.1:8000/healthz
+```
+
+逐步操作（服务器选型、安全组、systemd、反代、日志与更新）见 [`docs/DEPLOY.md`](docs/DEPLOY.md)。
 
 ## 可观测性演示
 
@@ -434,6 +515,8 @@ providers:
 
 由 `dev.ps1` 读取并转成 CLI 参数（**不是 `src/` 读的**）：`GAOCLAW_PROVIDER`、`GAOCLAW_MODEL_ID`、`FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`FEISHU_VERIFY_TOKEN`。
 
+HTTP API 层另外读 `GAOCLAW_API_KEY`、`GAOCLAW_READ_ONLY`、`GAOCLAW_WORKSPACE`、`GAOCLAW_MAX_SESSIONS`，清单见 [`docs/API.md`](docs/API.md#10-环境变量)。
+
 ## 适合谁看 / 能学到什么
 
 **面向**：想搞懂"一个 LLM Agent 到底是怎么搭起来的"的**学习者**，以及会追问实现细节的**面试官**。不需要你已经是异步高手，但需要你能读 Python。
@@ -455,12 +538,14 @@ providers:
 
 ## 项目结构
 
-只列关键文件（仓库共 126 个文件，其中 `src/` 57 个 `.py`、`tests/` 17 个 `.py`；完整清单见 [`docs/00_文件总览.md`](docs/00_文件总览.md)）：
+只列关键文件（完整清单见 [`docs/00_文件总览.md`](docs/00_文件总览.md)）：
 
 ```
 GaoClaw/
 ├── models.yaml                  # 模型目录 + routing 段（改模型只改这里）
-├── pyproject.toml               # 依赖、4 个控制台入口、pytest 配置
+├── pyproject.toml               # 依赖、控制台入口、pytest 配置（[api] 可选 extra）
+├── Dockerfile                   # API 服务镜像（只装 [api] extra）
+├── docker-compose.yml           # 本地 / 单机一键起服务
 ├── .github/workflows/ci.yml     # 三版本测试矩阵
 ├── dev.ps1 / dev.sh             # 本地启动脚本（cli / im 两种模式）
 ├── scripts/
@@ -492,18 +577,19 @@ GaoClaw/
 │   │   ├── cli.py / runner.py   #   命令行与运行模式
 │   │   ├── extensions/          #   扩展与 Skill
 │   │   └── mcp/                 #   MCP 工具代理
-│   └── im/                      # 第 4 层：飞书桥接
-│       ├── service.py           #   IMService 核心
-│       ├── feishu.py            #   Webhook 适配器
-│       ├── feishu_longconn.py   #   长连接
-│       ├── session_router.py    #   频道 → 会话路由
-│       └── memory.py            #   长期记忆
-├── tests/                       # 184 个测试
+│   ├── im/                      # 第 4 层：飞书桥接
+│   │   ├── service.py           #   IMService 核心
+│   │   ├── feishu.py            #   Webhook 适配器
+│   │   ├── feishu_longconn.py   #   长连接
+│   │   ├── session_router.py    #   频道 → 会话路由
+│   │   └── memory.py            #   长期记忆
+│   └── api/                     # 可选层：HTTP API 服务（[api] extra，不属于四层核心）
+├── tests/                       # 244 个测试
 ├── examples/                    # 从简到繁的示例脚本
-└── docs/                        # 逐层教学文档 + DESIGN.md
+└── docs/                        # 逐层教学文档 + DESIGN.md + API.md / DEPLOY.md
 ```
 
-四个控制台入口（`pip install -e` 后可用）：
+四个控制台入口（`pip install -e` 后可用；再装 `[api]` extra 会多一个 `gaoclaw-api.exe`）：
 
 ```powershell
 Get-ChildItem .venv\Scripts\gaoclaw* | Select-Object -ExpandProperty Name
@@ -516,7 +602,7 @@ gaoclaw-usage.exe
 gaoclaw.exe
 ```
 
-运行时依赖只有 **`httpx` + `pyyaml`** 两个；飞书 SDK `lark-oapi` 是可选 extra（`pip install -e ".[feishu]"`）。
+运行时依赖只有 **`httpx` + `pyyaml`** 两个；飞书 SDK `lark-oapi` 是可选 extra（`pip install -e ".[feishu]"`），HTTP API 层的 FastAPI + uvicorn 也是可选 extra（`pip install -e ".[api]"`），不装就不影响前面四层。
 
 ## 已知边界
 
@@ -532,6 +618,7 @@ gaoclaw.exe
 | **无跨调用熔断** | `max_attempts` 只是**单次调用内**的尝试预算。上游持续故障时，每个新请求都会先撞一次主模型，每次都付一遍超时 / 限流的时间成本。 |
 | **飞书桥接未离线验证** | 需要真实飞书应用凭据，离线跑不了端到端。 |
 | **账本无轮转** | `usage.jsonl` 与 `trace.jsonl` 都是无界追加，长期使用会一直长。 |
+| **HTTP API 是单实例** | 会话池在进程内存里，账本只反映本进程写的那份；重启后靠 `session_id` 从磁盘恢复会话，内存里未落盘的状态不恢复。详见 [`docs/API.md`](docs/API.md)。 |
 
 以上待办按优先级列在 [ROADMAP.md](ROADMAP.md)，设计取舍的完整推演（为什么这么做、否掉了什么）在 [`docs/DESIGN.md`](docs/DESIGN.md)。
 
@@ -547,7 +634,7 @@ gaoclaw.exe
 
 欢迎 PR 和 Issue。动手前请读 [CONTRIBUTING.md](CONTRIBUTING.md)；行为准则见 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)；安全问题请按 [SECURITY.md](SECURITY.md) 私下报告，不要开公开 Issue。
 
-最低门槛很明确：**`pytest tests -q` 必须 184 passed 且零告警**，CI 会在 Python 3.10 / 3.11 / 3.12 三个版本上各验一遍。
+最低门槛很明确：**`pytest tests -q` 必须 244 passed 且零告警**，CI 会在 Python 3.10 / 3.11 / 3.12 三个版本上各验一遍。
 
 ### 许可证与致谢
 

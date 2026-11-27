@@ -1,0 +1,71 @@
+# GaoClaw 单实例部署
+#
+#   cp .env.example .env      # 然后按注释填 GAOCLAW_API_KEY 与 LLM Key
+#   docker compose up -d --build
+#
+# 安全基线（三条，改动前请读 docs/DEPLOY.md）：
+#   1. 默认只读 —— /workspace/.gaoclaw/settings.json 里 read_only_mode: true
+#   2. 非 root   —— user: "10001:10001"
+#   3. 不暴露 8000 到公网 —— 端口只绑 127.0.0.1，对外走 Caddy/Nginx 的 80/443
+#
+# 单实例约束：状态全在本地文件（/workspace/.gaoclaw 与 /home/gaoclaw/.gaoclaw），
+# 不能 `--scale`，也不要放到多副本的编排里跑。
+
+name: gaoclaw
+
+services:
+  gaoclaw-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: gaoclaw:latest
+    container_name: gaoclaw-api
+
+    restart: unless-stopped
+
+    # 所有密钥/开关都从 .env 读，compose 文件里不出现任何真实值。
+    # 首次部署先 `cp .env.example .env`，否则 compose 会直接报错退出。
+    env_file:
+      - .env
+
+    environment:
+      # 容器内固定路径，与下面的 volumes 一一对应；覆盖 .env 里可能残留的宿主路径。
+      GAOCLAW_WORKSPACE: /workspace
+      GAOCLAW_MODELS_FILE: /app/models.yaml
+      HOME: /home/gaoclaw
+
+    user: "10001:10001"
+
+    # 只绑回环：公网访问不到 8000，必须经 Caddy/Nginx 反代。
+    # 想让局域网直接访问再改成 "8000:8000"，但那等于把 API 暴露到公网，别在云上这么干。
+    ports:
+      - "127.0.0.1:8000:8000"
+
+    volumes:
+      # 工作区：含 <workspace>/.gaoclaw（sessions / im events / settings / prompt / tools）
+      - ./data/workspace:/workspace
+      # 全局状态：含 ~/.gaoclaw/usage.jsonl（用量账本）与 trace.jsonl（追踪）
+      - ./data/home:/home/gaoclaw
+
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys,urllib.request as u; sys.exit(0 if u.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+    init: true
+    stop_grace_period: 20s
+    security_opt:
+      - no-new-privileges:true
+
+    # 资源限制（按服务器规格取消注释；下面这组适配 1核2G 的轻量服务器）。
+    # mem_limit: 1500m
+    # cpus: 1.0
+
+    # 日志轮转：usage.jsonl 之外的容器 stdout 也不要无限长。
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

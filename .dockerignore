@@ -1,0 +1,52 @@
+# 构建上下文排除清单。
+# 原则：镜像里只需要 pyproject.toml / README.md / LICENSE / NOTICE / src / models.yaml。
+# 千万不要排除 models.yaml（运行配置）、README.md（pyproject 的 readme 字段需要它）、
+# LICENSE / NOTICE（打包元数据需要）。
+
+# --- 版本控制 / 编辑器 ---
+.git
+.gitignore
+.gitattributes
+.github
+.vscode
+.idea
+*.swp
+
+# --- Python 虚拟环境与缓存 ---
+.venv
+venv
+__pycache__
+*.py[cod]
+*.egg-info
+build
+dist
+.pytest_cache
+.mypy_cache
+.ruff_cache
+pip-wheel-metadata
+
+# --- 测试 / 文档 / 示例：运行镜像不需要 ---
+tests
+docs
+examples
+
+# --- 本地运行时状态：绝不进镜像（含会话、账本、trace）---
+.gaoclaw
+data
+*.log
+
+# --- 密钥与本地环境变量：绝不进镜像 ---
+.env
+.env.ps1
+*.pem
+*.key
+
+# --- 演示与本地开发脚本 ---
+scripts/demo*
+dev.ps1
+dev.sh
+
+# --- 杂项 ---
+TODOLIST
+.DS_Store
+Thumbs.db

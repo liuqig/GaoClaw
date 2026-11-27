@@ -22,10 +22,30 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install package with dev extras
+      - name: Install package with dev + api extras
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          pip install -e ".[dev,api]"
 
       - name: Run tests
         run: pytest tests -q
+
+  docker:
+    name: docker build
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      # 只在 3.12 上跑一次即可，不要放进上面的矩阵里重复三遍。
+      - name: Build image
+        run: docker build -t gaoclaw:ci .
+
+      - name: Smoke test image
+        run: |
+          docker run --rm gaoclaw:ci python -c "import agent_core, ai, coding_agent; print('core import ok')"
+          docker run --rm gaoclaw:ci gaoclaw-usage --help
+          docker run --rm gaoclaw:ci id
+
+      - name: Show image size
+        run: docker images gaoclaw:ci --format '{{.Repository}}:{{.Tag}} {{.Size}}'

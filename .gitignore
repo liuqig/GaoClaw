@@ -48,6 +48,9 @@ Thumbs.db
 # (~/.gaoclaw for the global ledger, <workspace>/.gaoclaw for session data).
 .gaoclaw/
 
+# docker compose bind-mount root (holds live sessions and the usage ledger)
+data/
+
 # Docs site output
 site/
 _site/
