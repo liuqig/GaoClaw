@@ -1,9 +1,36 @@
 [project]
 name = "gaoclaw"
-version = "0.2.0"
+version = "0.3.0.dev0"
 description = "GaoClaw: unified LLM API + agent core + IM bridge (Feishu)"
 readme = "README.md"
 requires-python = ">=3.10"
+license = {text = "Apache-2.0"}
+authors = [{ name = "liuqig" }]
+keywords = [
+  "agent",
+  "llm",
+  "coding-agent",
+  "anthropic",
+  "openai",
+  "streaming",
+  "failover",
+  "observability",
+  "mcp",
+  "feishu",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Software Development :: Libraries :: Application Frameworks",
+]
 dependencies = [
   "httpx>=0.27.0",
   "pyyaml>=6.0",
@@ -18,6 +45,13 @@ gaoclaw = "coding_agent.cli:main"
 gaoclaw-im = "im.cli:main"
 gaoclaw-usage = "coding_agent.usage_report:main"
 gaoclaw-trace = "coding_agent.trace_report:main"
+
+[project.urls]
+Homepage = "https://github.com/liuqig/GaoClaw"
+Repository = "https://github.com/liuqig/GaoClaw"
+Issues = "https://github.com/liuqig/GaoClaw/issues"
+Changelog = "https://github.com/liuqig/GaoClaw/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/liuqig/GaoClaw/tree/main/docs"
 
 [build-system]
 requires = ["setuptools>=68", "wheel"]

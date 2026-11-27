@@ -12,6 +12,7 @@ pip-wheel-metadata/
 
 # Virtual environments
 .venv/
+.venv*/
 venv/
 env/
 ENV/
@@ -31,13 +32,25 @@ htmlcov/
 *.swo
 *.tmp
 
+# Local agent config
+.claude/
+CLAUDE.md
+
 # OS files
 .DS_Store
 Thumbs.db
 
+# Logs
+*.log
+
 # Runtime state
-.xingclaw/sessions/
-.xingclaw/im/
+# Sessions, IM events, settings, usage ledger and traces live under .gaoclaw/
+# (~/.gaoclaw for the global ledger, <workspace>/.gaoclaw for session data).
+.gaoclaw/
+
+# Docs site output
+site/
+_site/
 
 # Secrets / local env
 .env

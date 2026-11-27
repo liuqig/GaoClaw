@@ -1,0 +1,50 @@
+GaoClaw
+Copyright 2026 liuqig
+
+This product is licensed under the Apache License, Version 2.0.
+See the LICENSE file for the full license text.
+
+================================================================================
+UPSTREAM PROVENANCE
+================================================================================
+
+GaoClaw's four-layer architecture skeleton was adapted from XingClaw v0.2.0,
+a Chinese-language teaching project. The adapted material covers:
+
+  - the four-layer layout: src/ai/, src/agent_core/, src/coding_agent/, src/im/
+  - the unified LLM interface
+  - the agent main loop
+  - the tool protocol
+  - the event bus
+  - the built-in tools
+  - session persistence
+  - the extension / Skill / MCP mechanisms
+  - the Feishu (Lark) IM bridge
+  - the docs/01 through docs/04 teaching documents
+
+XingClaw v0.2.0 ships no license file at all: no LICENSE, no COPYING, no
+NOTICE. Absent a license grant, its original code remains "all rights
+reserved" by its original author.
+
+================================================================================
+SCOPE OF THIS LICENSE
+================================================================================
+
+The Apache License 2.0 in this repository covers only the code that GaoClaw
+added or modified. It does not cover the unmodified XingClaw code listed
+above, and it must not be read as granting any right over that code.
+
+If you believe this attribution is inaccurate, or you would like it changed,
+please open an issue at https://github.com/liuqig/GaoClaw/issues
+
+================================================================================
+MODULES ADDED BY GAOCLAW
+================================================================================
+
+  - models.yaml + src/ai/model_catalog.py  configuration-driven model catalog
+  - src/ai/pricing.py                      per-model pricing and cost accounting
+  - src/ai/usage.py                        usage ledger
+  - src/ai/router.py                       multi-model routing and failover
+  - src/coding_agent/usage_report.py       gaoclaw-usage console report
+  - src/coding_agent/trace.py              structured tracing
+  - src/coding_agent/trace_report.py       gaoclaw-trace console report

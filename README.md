@@ -1,91 +1,133 @@
 # GaoClaw
 
-> 一个用 Python 从零实现的 AI 编程 Agent：统一 LLM 接口 + 编排内核 + 编程 Agent + 飞书桥接，四层可拆开单独用。
+中文 | [English](README.en.md)
 
-## 它解决什么问题
+[![CI](https://github.com/liuqig/GaoClaw/actions/workflows/ci.yml/badge.svg)](https://github.com/liuqig/GaoClaw/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue)](https://github.com/liuqig/GaoClaw/blob/main/pyproject.toml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![Status](https://img.shields.io/badge/status-beta-orange)](ROADMAP.md)
+[![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md)
 
-LLM 应用真正难的从来不是"调通一次 API"，而是调通之后的事：**模型换一家要改多少代码、这个月花了多少钱、一次慢请求到底慢在哪一层、主模型挂了用户看到什么。**
+> 🚧 **开发中 · v0.3.0.dev0 · Beta**
+>
+> 这是一个正在迭代的工程，**不是最终版**，内部 API 仍可能变动。作者会持续更新，接口调整会记在 [CHANGELOG.md](CHANGELOG.md)。
+>
+> 但下面写的每条能力都已经实现，每条命令都能跑通——184 个测试全绿就是这条底线的证据。
 
-GaoClaw 是一个能跑的编程 Agent（读文件、写文件、跑命令、多轮工具调用、会话持久化与分叉），但它真正花力气的地方是**可运营性**：模型表在 YAML 里而不是代码里，成本在 provider 层就记进账本，每次调用自动折成 span 树，主模型 401/429/5xx 时按策略切备用模型且绝不重复输出。
+## 一句话
 
-判断依据不是自述，是仓库里 184 个测试和本文档每一条命令的实际输出。
+一个用 Python 从零实现的**异步 AI 编程 Agent 框架**：统一 LLM 接口 + 编排内核 + 编程 Agent + IM 桥接四层可拆开单独用，并带一层**不侵入内核**的可运营性能力（配置驱动模型目录、成本账本、结构化追踪、多模型故障转移）。
 
-## 来源说明（请先读这一段）
+### 它解决什么问题
 
-**本项目改造自 XingClaw —— 一个公开的中文教学项目**（逐层讲解如何用 Python 搭 AI 编程助手）。四层骨架、内置工具、会话持久化、飞书桥接、大部分教学文档都来自上游。
+LLM 应用真正难的从来不是"调通一次 API"，而是调通之后的事：
 
-我做的部分集中在**可运营性**与**工程收尾**：配置驱动的模型目录、成本核算与用量账本、结构化追踪、多模型路由与故障转移，以及品牌收敛、CLI 入口、中文 Windows 编码等收尾工作。逐条边界见 [`docs/RESUME.md`](docs/RESUME.md) 的「诚实边界」一节。
+- **模型换一家要改多少代码？** —— 模型表放在 `models.yaml` 里，增删模型零改码。
+- **这个月花了多少钱？谁花的？** —— 成本在 provider 层就记进 JSONL 账本，可按 model / day / session 三维聚合。
+- **一次慢请求到底慢在哪一层？** —— 每次调用自动折成 `agent → turn → llm_call / tool_call` 的 span 树。
+- **主模型挂了，用户看到什么？** —— 按错误类型分类切换备用模型，且**一旦有内容已交付就绝不重试**。
 
-把来源写清楚不是减分项——面试官真正会追问的是"哪部分是你想出来的"。
+**凭什么值得看**：这四项不是写在 PPT 上的设计，而是四个独立模块 + 对应测试（路由与故障转移 41 个，可观测性与配置 78 个），并且**内核代码一行没改**——全部通过既有的事件总线、provider 边界和配置文件接入。这种"在边界上加能力"的做法，是这个项目真正想演示的东西。
+
+## 目录
+
+- [架构](#架构)
+- [项目亮点](#项目亮点)
+- [快速开始](#快速开始)
+- [可观测性演示](#可观测性演示)
+- [配置说明](#配置说明)
+- [适合谁看 / 能学到什么](#适合谁看--能学到什么)
+- [项目结构](#项目结构)
+- [已知边界](#已知边界)
+- [路线图 · 贡献 · 许可证](#路线图--贡献--许可证)
+- [来源披露](#来源披露)
 
 ## 架构
 
-四层骨架 + 一个横切的可运营性层。横切层不侵入内核：它通过既有的事件总线、provider 边界和配置文件接入。
+四层骨架 + 一个横切的可运营性层。
+
+**横切层不侵入内核：它通过事件总线、provider 边界和配置文件接入。**
 
 ```mermaid
 flowchart TD
     subgraph L4["第 4 层 · im —— 飞书桥接"]
-        IMService[IMService]
-        FeishuAdapter[飞书适配器 / Webhook + 长连接]
-        SessionRouter[会话路由]
-        Memory[长期记忆 MEMORY.md]
+        IMService["IMService"]
+        FeishuAdapter["飞书适配器<br/>Webhook / 长连接"]
+        SessionRouter["会话路由"]
+        Memory["长期记忆 MEMORY.md"]
     end
 
     subgraph L3["第 3 层 · coding_agent —— 编程 Agent 应用"]
-        Factory[会话工厂]
-        AgentSession[AgentSession<br/>上下文压缩 / 重试 / JSONL 持久化与分叉]
-        BuiltinTools[内置工具 read / write / edit / bash / grep]
-        Plugins[扩展 · Skill · MCP]
-        CLI[CLI · 4 个控制台入口]
+        Factory["会话工厂"]
+        AgentSession["AgentSession<br/>上下文压缩 / 重试 / JSONL 持久化与分叉"]
+        BuiltinTools["内置工具 read / write / edit / bash / grep"]
+        Plugins["扩展 · Skill · MCP"]
+        CLI["CLI · 4 个控制台入口"]
     end
 
     subgraph L2["第 2 层 · agent_core —— 编排内核"]
-        AgentObj[Agent 生命周期]
-        Loop[agent_loop 主循环]
-        ToolProto[工具协议 + 串行/并行执行]
-        EventBus[事件总线]
+        AgentObj["Agent 生命周期"]
+        Loop["agent_loop 主循环"]
+        ToolProto["工具协议 + 串行 / 并行执行"]
+        EventBus["事件总线"]
     end
 
     subgraph L1["第 1 层 · ai —— 统一 LLM 接口"]
-        StreamEntry[stream / stream_simple]
-        Providers[anthropic-messages · openai-standard]
-        MsgTypes[消息 / 模型 / 工具类型 + SSE 解析]
+        StreamEntry["stream / stream_simple"]
+        Providers["anthropic-messages · openai-standard"]
+        MsgTypes["消息 / 模型 / 工具类型 + SSE 解析"]
     end
 
     subgraph X["横切层 · 可运营性"]
-        Catalog[model_catalog<br/>models.yaml 配置驱动]
-        Router[router<br/>故障转移 + 退避]
-        Pricing[pricing<br/>成本核算]
-        Usage[usage<br/>用量账本 JSONL]
-        Trace[trace<br/>span 树]
+        Catalog["model_catalog<br/>models.yaml 配置驱动"]
+        Router["router<br/>故障转移 + 退避"]
+        Pricing["pricing<br/>成本核算"]
+        Usage["usage<br/>用量账本 JSONL"]
+        Trace["trace<br/>span 树"]
     end
 
-    CLI --> Factory --> AgentSession --> AgentObj --> Loop
+    CLI --> Factory
+    Factory --> AgentSession
+    AgentSession --> AgentObj
+    AgentObj --> Loop
     Loop --> ToolProto
     Loop --> EventBus
     Loop --> StreamEntry
-    StreamEntry --> Router --> Providers
+    StreamEntry --> Router
+    Router --> Providers
     MsgTypes -.-> StreamEntry
     Catalog -.-> Router
     Catalog -.-> Pricing
-    Providers --> Pricing --> Usage
+    Providers --> Pricing
+    Pricing --> Usage
     EventBus -.-> Trace
-    IMService --> SessionRouter --> AgentSession
+    IMService --> SessionRouter
+    SessionRouter --> AgentSession
     FeishuAdapter --> IMService
     Memory --> IMService
     BuiltinTools --> Factory
     Plugins --> Factory
 ```
 
-关键点：**Router 在 provider 之前、在 `stream()` / `stream_simple()` 之内**，所以所有调用方（包括 `agent_core.agent_loop`）自动获得故障转移；**Trace 订阅事件总线**，所以不需要改内核一行代码。
+三个接入点决定了这套架构的性质：
 
-## 核心特性
+| 横切能力 | 接入方式 | 为什么内核不用改 |
+|---------|---------|-----------------|
+| 模型目录 / 路由 | 配置文件 + provider 边界 | Router 在 provider 之前、在 `stream()` 与 `stream_simple()` **之内**，所有调用方自动获得 |
+| 成本核算 / 账本 | provider 边界 | 只要走 provider 就有 `usage`，记账发生在拿到 usage 的地方 |
+| 结构化追踪 | 事件总线订阅 | Trace 只是一个事件监听器，内核不知道它存在 |
 
-每条都给可执行验证命令，输出是本机实测。
+## 项目亮点
 
-### 1. 配置驱动的模型目录（`models.yaml` + `src/ai/model_catalog.py`）
+四项能力，每项按「**问题 → 做法 → 怎么验证**」展开。所有输出都是本机实测。
 
-增删模型只改 YAML，不动源码。取代了原先硬编码在 `models.py` 里的 3 个模型（`models.py` 现在只是一层兼容转发）。
+### 1. 配置驱动的模型目录
+
+**问题**：模型 ID、协议、`base_url`、上下文窗口、单价原先硬编码在 `models.py` 里，换一个中转站就要改源码、跑发版。
+
+**做法**：`models.yaml` + `src/ai/model_catalog.py`。模型全部声明在 YAML，支持 `${ENV}` 插值、字段级校验、进程内缓存 + `reload()`、缺配置时回退内置默认集。`models.py` 退化成一层兼容转发。`GAOCLAW_MODELS_FILE` 可覆盖配置路径。
+
+**怎么验证**：
 
 ```powershell
 .\.venv\Scripts\python.exe -c 'from ai.models import get_providers, get_models
@@ -103,11 +145,27 @@ openai-standard gpt-4o-mini 128000 0.15 0.6
 my-gateway demo-gpt-4o 128000 0.15 0.6
 ```
 
-支撑能力：`${ENV_NAME}` 插值（未定义环境变量直接报错，不静默降级）、字段级校验、进程内缓存 + `reload()`、缺配置文件时回退内置默认集。
+配置写错时给的是**可诊断报错**，不是一句 `KeyError`。异常体系共四类：`ModelCatalogError`（基类）、`ModelConfigError`（字段不合法）、`MissingEnvVarError`（插值缺变量）、`ModelNotFoundError`（查不到，`KeyError` 子类）。
+
+```
+MissingEnvVarError: .../models.yaml 的字段 $.providers.demo.models.m1.base_url 引用了未定义的环境变量 ${MISSING_BASE_URL}。请先设置环境变量 MISSING_BASE_URL（例如在 .env / 启动脚本里导出），或把该字段改成字面量。
+```
+
+> 10 个测试覆盖：`tests/test_model_catalog.py`。
 
 ### 2. 成本核算与用量账本
 
-`src/ai/pricing.py` 按 `models.yaml` 的「美元 / 每百万 token」单价折算；`src/ai/usage.py` 追加写 JSONL；`src/coding_agent/usage_report.py` 按 model / day / session 三维度聚合。
+**问题**：账单月底才来。想知道"这个会话花了多少"、"哪个模型最贵"，只能去翻各家控制台，而且**换模型后就断片了**。
+
+**做法**：
+
+- `src/ai/pricing.py` —— 按「美元 / 每百万 token」计价，`input` / `output` / `cache_read` / `cache_write` 四项分别算。
+- `src/ai/usage.py` —— 每次调用追加一行 JSONL 到 `~/.gaoclaw/usage.jsonl`（线程安全），`GAOCLAW_USAGE_FILE` 可覆盖。
+- `src/coding_agent/usage_report.py` —— 按 model / day / session 三维聚合。
+
+两个 provider 都解析缓存 token。OpenAI 侧特别处理了双重计费：`prompt_tokens` 本身已包含 `cached_tokens`，所以取 `input = max(prompt_tokens - cached_tokens, 0)`。
+
+**怎么验证**：
 
 ```powershell
 .\.venv\Scripts\python.exe -m coding_agent.usage_report --by model
@@ -122,63 +180,77 @@ claude-sonnet-4-5 |        4 |       5400 |        840 |      0 |      0 |  0.02
 总计              |        4 |       5400 |        840 |      0 |      0 |  0.028800
 ```
 
-### 3. 结构化追踪（`src/coding_agent/trace.py`）
+`--by` 支持 `model` / `day` / `session`。算一遍对得上：`5400 / 1_000_000 × 3.0 + 840 / 1_000_000 × 15.0 = 0.0162 + 0.0126 = 0.0288`。
 
-订阅已有事件总线，把扁平事件还原成 `agent → turn → (llm_call | tool_call)` 的 span 树，带耗时 / token / 成本 / 状态。默认关闭，`GAOCLAW_TRACE=1` 开启；开启后零侵入，异常绝不影响主流程。
+> 47 个测试覆盖：`test_pricing` 18 + `test_usage_ledger` 15 + `test_usage_report` 14。
+
+### 3. 结构化追踪
+
+**问题**：Agent 一次任务会发多次 LLM 请求、跑多次工具。出问题时日志是一堆扁平事件，看不出层级、耗时归属和成本分布。
+
+**做法**：`src/coding_agent/trace.py` **订阅已有事件总线**，把扁平事件折叠成 `agent → turn → (llm_call | tool_call)` 的 span 树，每个 span 带耗时 / token / 成本 / 状态。三个刻意的设计：
+
+- **内核零改动** —— 它只是一个事件监听器。
+- **默认关闭** —— 未设 `GAOCLAW_TRACE` 时 `Tracer.from_env()` 返回 `None`，零开销。
+- **异常隔离 + 不丢数据** —— 采集异常不影响主流程；乱序或缺失 `*_end` 的 span 在 `flush()` 时被 `close_open_spans()` 标成 `error`（`span not closed`）写盘，而不是静默丢弃。
+
+**怎么验证**：开 trace 后跑一次 Agent，或直接看离线演示（见下节）。实测 span 树：
+
+```
+agent  367.3ms  [ok]
+├─ turn#1  225.2ms  [ok]
+│  ├─ llm_call  stable-backup  48.4ms  1200in/120out  $0.001440  [ok]
+│  └─ tool_call  echo  7.6ms  [ok]
+└─ turn#2  118.4ms  [ok]
+   └─ llm_call  stable-backup  51.1ms  1500in/260out  $0.002020  [ok]
+
+spans=6  duration=366.8ms  llm_calls=2  tool_calls=1  tokens=3080  cost=$0.003460  errors=0
+```
+
+> 21 个测试覆盖：`tests/test_trace.py`。
+
+### 4. 多模型路由与故障转移
+
+**问题**：主模型 429 或 5xx 时，用户看到的是报错。而"随便重试"更糟——用户会看到重复输出，工具会被重复执行。
+
+**做法**：`src/ai/router.py`，在 `models.yaml` 的 `routing:` 段声明 `primary` + `fallbacks`。
+
+| 错误类型 | 是否转移 |
+|---------|---------|
+| 401 / 403 鉴权失败 | ✅ |
+| 429 限流 | ✅ |
+| 上游 5xx | ✅ |
+| 超时 / 连接失败 | ✅ |
+| 400 这类参数错误 | ❌（换模型也没用） |
+
+三条硬规则：
+
+1. **一旦有内容已交付下游（含 `start` 事件），绝不重试。**
+2. 退避为指数增长 + 抖动，且**在内部 task 里等**，不阻塞事件循环（`stream()` 是同步返回事件流的，阻塞它会卡住调用方）。
+3. 故障转移后，成本按**备用模型单价**计算。
+
+关键实现细节：故障转移**同时接入 `stream()` 和 `stream_simple()`**。后者是 `agent_core.agent_loop` 的默认入口，所以编程 Agent 的主循环真的拿到了故障转移，而不只是裸 API 调用。**未配置 `routing:` 段时，行为与改造前完全一致。**
+
+**怎么验证**：
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\demo.py   # 会打印完整 span 树
-```
-
-实测片段：
-
-```
-agent  334.1ms  [ok]
-├─ turn#1  195.7ms  [ok]
-│  ├─ llm_call  stable-backup  44.7ms  1200in/120out  $0.001440  [ok]
-│  └─ tool_call  echo  7.7ms  [ok]
-└─ turn#2  117.6ms  [ok]
-   └─ llm_call  stable-backup  43.6ms  1500in/260out  $0.002020  [ok]
-
-spans=6  duration=333.7ms  llm_calls=2  tool_calls=1  tokens=3080  cost=$0.003460  errors=0
-```
-
-### 4. 多模型路由与故障转移（`src/ai/router.py`）
-
-按 401/403/429/5xx/超时/连接失败分类，可转移才转移（400 这类参数错误不转移）；指数退避 + 抖动；**一旦有任何内容已交付给下游（包括 `start` 事件）绝不重试**。同时接入 `stream()` 和 `stream_simple()` —— 后者是 `agent_core.agent_loop` 的默认入口，所以编程 Agent 主循环真的拿到了故障转移。
-
-```powershell
-.\.venv\Scripts\python.exe -m pytest tests/test_router.py -q
+.\.venv\Scripts\python.exe -m pytest tests\test_router.py -q
 ```
 
 实测输出：
 
 ```
-41 passed in 0.68s
+41 passed in 0.66s
 ```
 
-其中包含端到端验收：驱动真实 `agent_core.agent_loop`，主模型 401 → 备用模型完成两轮（工具调用 + 最终答复），并断言成本按备用模型单价计算。
+其中包含端到端验收：驱动**真实的 `agent_core.agent_loop`**，主模型 401 → 备用模型完成两轮（工具调用 + 最终答复），并断言成本按备用模型单价计算。
 
-### 5. 四层骨架可拆开单独用（上游自带）
+### 工程质量
 
-`ai` 可以只当 LLM 客户端用；`agent_core` 可以配自己的工具集；`coding_agent` 是可运行的编程 Agent；`im` 把它接到飞书。
-
-### 6. 工程收尾
-
-运行时目录已从上游旧名收敛为 `.gaoclaw`（旧目录存在时给一次性告警）；4 个控制台入口；报告类 CLI 强制 UTF-8 stdout（修掉中文 Windows 管道乱码）；工作区状态目录名收敛为单一常量来源。
-
-```powershell
-Get-ChildItem .venv\Scripts\gaoclaw* | Select-Object -ExpandProperty Name
-```
-
-实测输出：
-
-```
-gaoclaw-im.exe
-gaoclaw-trace.exe
-gaoclaw-usage.exe
-gaoclaw.exe
-```
+- **184 个测试全绿，零告警**（`pytest -q` 无 warning 汇总行）。
+- **GitHub Actions 矩阵**覆盖 Python 3.10 / 3.11 / 3.12，每次 push 到 `main` 与每个 PR 都跑 `pytest tests -q`。
+- 本次改造修了 **5 个原本失败的测试**（修实现而不是放宽断言）和 **1 个真 bug**：`src/im/service.py` 流式卡片占位发送失败时，回复既不更新到卡片、也不另发消息，用户什么都收不到——现在占位失败会回落到正常发送。
+- 还修了 OpenAI 兼容 provider 的缓存 token 双重计费，以及中文 Windows 下报告类 CLI 的输出乱码（统一切 UTF-8 stdout）。
 
 ## 快速开始
 
@@ -187,23 +259,106 @@ gaoclaw.exe
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -U pip
 
-# 2) 以开发模式安装
+# 2) 以开发模式安装（含 pytest 等 dev 依赖）
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 
-# 3) 配 API key（示例占位：填你自己的）
+# 3) 配 API key（只有真正联网跑 Agent 时才需要）
 $env:ANTHROPIC_API_KEY = "sk-ant-你的密钥"
-
-# 4) 跑 CLI（需要真实 key，会联网）
-.\.venv\Scripts\gaoclaw.exe --provider anthropic --model-id claude-sonnet-4-5 --mode interactive
-
-# 5) 不需要 key 的离线验证
-.\.venv\Scripts\python.exe -m pytest tests -q
-powershell -File scripts\demo.ps1
 ```
 
-模型配置在仓库根的 `models.yaml`，默认已配好 `claude-sonnet-4-5` / `glm-4.7` / `gpt-4o-mini` 三条，改 `base_url` 即可指向中转站或自建网关。
+下面的三条命令**都不需要 API key、不联网**，各演示一个能力：
 
-Windows 上也可以用 `.\dev.ps1 -Mode cli` / `.\dev.ps1 -Mode im` 启动（它会读 `.env.ps1` 并把 `GAOCLAW_PROVIDER` / `GAOCLAW_MODEL_ID` / `FEISHU_*` 转成 CLI 参数）。
+```powershell
+# ① 全量测试 —— 验证工程质量
+.\.venv\Scripts\python.exe -m pytest tests -q
+
+# ② 一键演示 —— 验证故障转移 + trace 树 + 成本报表（真实链路，离线假 provider）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\demo.ps1
+
+# ③ 成本报表 —— 验证用量账本
+.\.venv\Scripts\python.exe -m coding_agent.usage_report --by model
+```
+
+三条命令的实测结果：
+
+```
+# ①
+184 passed in 5.39s
+
+# ③
+分组              | 调用次数 | 输入 token | 输出 token | 缓存读 | 缓存写 | 成本(USD)
+------------------+----------+------------+------------+--------+--------+----------
+claude-sonnet-4-5 |        4 |       5400 |        840 |      0 |      0 |  0.028800
+总计              |        4 |       5400 |        840 |      0 |      0 |  0.028800
+```
+
+（② 的输出较长，见下一节。）
+
+真正联网跑 Agent：
+
+```powershell
+.\.venv\Scripts\gaoclaw.exe --provider anthropic --model-id claude-sonnet-4-5 --mode interactive
+```
+
+Windows 上也可以用 `.\dev.ps1 -Mode cli` / `.\dev.ps1 -Mode im` 启动——它会读 `.env.ps1` 并把 `GAOCLAW_PROVIDER` / `GAOCLAW_MODEL_ID` / `FEISHU_*` 转成 CLI 参数。
+
+## 可观测性演示
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\demo.ps1
+```
+
+这个脚本跑完五件事：全量测试 → 准备离线环境 → 一次真实 agent loop 的故障转移 → trace 树 → 成本报表 → 用 CLI 复现同一批产物。
+
+**关键点：演示里只有最底层的 provider 被换成本地脚本化实现（`fake-api`）。** 路由、退避、成本核算、账本、trace 全部走仓库里的真实代码，驱动的是真实链路 `AgentSession → agent_core.agent_loop → ai.stream.stream_simple → ai.router`。
+
+实测输出（节选）：
+
+```
+STEP 3  一次真实 agent loop：主模型 401 -> 备用模型接管（离线假 provider）
+------------------------------------------------------------------------
+路由层日志（logger=gaoclaw.ai.router）：
+  WARNING | route attempt=1/2 model=demo/flaky-primary result=retry reason=auth delivered=false elapsed_ms=0.0
+  INFO    | route attempt=2/2 model=demo/stable-backup result=success reason=- delivered=- elapsed_ms=0.0
+
+路由调用顺序（按 model.id 记录）：
+  flaky-primary -> stable-backup -> flaky-primary -> stable-backup
+
+最终进入消息历史的 AssistantMessage：
+  model=stable-backup  provider=demo   stop_reason=toolUse  error=None cost=$0.001440
+      tool_call: ['echo']
+  model=stable-backup  provider=demo   stop_reason=stop     error=None cost=$0.002020
+      text: 演示完成：备用模型已接管这次对话。
+
+STEP 4  trace 树（GAOCLAW_TRACE=1 时由事件总线折叠而成）
+------------------------------------------------------------------------
+agent  367.3ms  [ok]
+├─ turn#1  225.2ms  [ok]
+│  ├─ llm_call  stable-backup  48.4ms  1200in/120out  $0.001440  [ok]
+│  └─ tool_call  echo  7.6ms  [ok]
+└─ turn#2  118.4ms  [ok]
+   └─ llm_call  stable-backup  51.1ms  1500in/260out  $0.002020  [ok]
+
+spans=6  duration=366.8ms  llm_calls=2  tool_calls=1  tokens=3080  cost=$0.003460  errors=0
+
+STEP 5  成本报表（按 model 聚合）
+------------------------------------------------------------------------
+分组          | 调用次数 | 输入 token | 输出 token | 缓存读 | 缓存写 | 成本(USD)
+--------------+----------+------------+------------+--------+--------+----------
+stable-backup |        2 |       2700 |        380 |      0 |      0 |  0.003460
+总计          |        2 |       2700 |        380 |      0 |      0 |  0.003460
+```
+
+注意两个数字对得上：主模型从未出现在最终结果里；`2700 / 1e6 × 1.0 + 380 / 1e6 × 2.0 = 0.0027 + 0.00076 = 0.00346`，**按备用模型单价算的**。
+
+产物保留在临时目录，可以单独再打开：
+
+```powershell
+.\.venv\Scripts\python.exe -m coding_agent.trace_report --file "$env:TEMP\gaoclaw-demo\trace.jsonl"
+.\.venv\Scripts\python.exe -m coding_agent.usage_report --by session --file "$env:TEMP\gaoclaw-demo\usage.jsonl"
+```
+
+在真实使用中开 trace：`$env:GAOCLAW_TRACE = "1"`，或给 CLI 加 `--trace`（只对本次运行生效）。
 
 ## 配置说明
 
@@ -225,7 +380,7 @@ Windows 上也可以用 `.\dev.ps1 -Mode cli` / `.\dev.ps1 -Mode im` 启动（�
 | `headers` | 否 | 额外请求头，值支持 `${ENV_NAME}` |
 | `compat` | 否 | 预留的兼容开关字典，原样透传给 provider |
 
-`cost` 的单位是最容易错 100 万倍的地方：单价是**每百万 token 的美元数**，实际成本 `= tokens / 1_000_000 × 单价`。比如 `input: 3.0` 表示每百万输入 token 3 美元。
+> ⚠️ **`cost` 的单位是最容易错 100 万倍的地方**：单价是**每百万 token 的美元数**，实际成本 `= tokens / 1_000_000 × 单价`。比如 `input: 3.0` 表示每百万输入 token 3 美元。
 
 ### `routing:` 段（故障转移）
 
@@ -262,19 +417,7 @@ providers:
           Authorization: Bearer ${MY_GATEWAY_API_KEY}
 ```
 
-未定义的环境变量会在加载时直接报错（实测）：
-
-```
-MissingEnvVarError: .../models.yaml 的字段 $.providers.demo.models.m1.base_url 引用了未定义的环境变量 ${MISSING_BASE_URL}。请先设置环境变量 MISSING_BASE_URL（例如在 .env / 启动脚本里导出），或把该字段改成字面量。
-```
-
-缺必填字段同样给可诊断报错：
-
-```
-ModelConfigError: .../models.yaml 的 providers.demo.models.m1 缺少必填字段：context_window。每个模型至少需要 id, name, api, base_url, reasoning, input, context_window, max_tokens。
-```
-
-异常体系共四类：`ModelCatalogError`（基类）、`ModelConfigError`（配置不合法）、`MissingEnvVarError`（插值缺变量）、`ModelNotFoundError`（查不到的模型，`KeyError` 子类）。
+未定义的环境变量在加载时直接报错，不静默降级成空串（报错示例见 [项目亮点 1](#1-配置驱动的模型目录)）。
 
 ### 环境变量清单
 
@@ -284,98 +427,53 @@ ModelConfigError: .../models.yaml 的 providers.demo.models.m1 缺少必填字�
 |------|--------|------|
 | `GAOCLAW_MODELS_FILE` | 仓库根 `models.yaml` | 覆盖模型目录路径 |
 | `GAOCLAW_USAGE_FILE` | `~/.gaoclaw/usage.jsonl` | 覆盖用量账本路径 |
-| `GAOCLAW_TRACE` | 关闭 | 取 `1`/`true`/`yes`/`on` 时开启追踪 |
+| `GAOCLAW_TRACE` | 关闭 | 取 `1` / `true` / `yes` / `on` 时开启追踪 |
 | `GAOCLAW_TRACE_FILE` | `~/.gaoclaw/trace.jsonl` | 覆盖 trace 落盘路径 |
 | `ANTHROPIC_API_KEY` | — | Anthropic 协议鉴权 |
 | `OPENAI_API_KEY` | — | OpenAI 兼容协议鉴权 |
 
-由 `dev.ps1` 读取并转成 CLI 参数（不是 `src/` 读的）：`GAOCLAW_PROVIDER`、`GAOCLAW_MODEL_ID`、`FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`FEISHU_VERIFY_TOKEN`。
+由 `dev.ps1` 读取并转成 CLI 参数（**不是 `src/` 读的**）：`GAOCLAW_PROVIDER`、`GAOCLAW_MODEL_ID`、`FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`FEISHU_VERIFY_TOKEN`。
 
-## 可观测性演示
+## 适合谁看 / 能学到什么
 
-一条命令跑完「测试 → 故障转移 → trace 树 → 成本报表 → CLI 复现」，**不联网、不需要任何 API key**：
+**面向**：想搞懂"一个 LLM Agent 到底是怎么搭起来的"的**学习者**，以及会追问实现细节的**面试官**。不需要你已经是异步高手，但需要你能读 Python。
 
-```powershell
-powershell -File scripts\demo.ps1
-```
+按技术点索引，每一处都能在仓库里找到对应代码和测试：
 
-演示里只有最底层的 provider 被换成本地脚本化实现（`fake-api`）；路由、退避、成本核算、账本、trace 全部走仓库里的真实代码，驱动的是真实 `AgentSession → agent_loop → stream_simple → router` 链路。
+| 技术点 | 在哪 | 能学到什么 |
+|--------|------|-----------|
+| **异步编程** | `src/ai/stream.py`、`event_stream.py`、`router.py` | `asyncio` 事件流封装；为什么退避要放在内部 task 里而不是 `await` 在调用方 |
+| **SSE 流式解析** | `src/ai/providers/` | 两家协议的流式差异（Anthropic `content_block_delta` vs OpenAI `choices[].delta`）怎么统一成一个事件模型 |
+| **设计模式** | `api_registry.py`、`model_catalog.py`、`router.py` | 注册表 + 策略 + 装饰器式包装；用配置替代硬编码的边界在哪 |
+| **Agent Loop** | `src/agent_core/agent_loop.py` | 工具调用循环、`stop_reason` 驱动、串行 / 并行工具执行、上下文溢出处理 |
+| **可观测性** | `src/coding_agent/trace.py`、`usage.py` | 怎么用事件总线做零侵入埋点；span 树怎么从扁平事件折叠出来；为什么缺失 `*_end` 要标 error 而不是丢弃 |
+| **故障转移设计** | `src/ai/router.py` | 错误分类（哪些能转移、哪些不能）、指数退避 + 抖动、**幂等性边界**（已交付内容绝不重试） |
+| **插件机制** | `src/coding_agent/extensions/`、`mcp/` | 扩展 / Skill / MCP 三种插件形态的取舍 |
+| **会话持久化** | `session_store.py` | JSONL 追加写、会话分叉（fork）、压缩摘要 |
 
-实测输出（节选，完整版见 `scripts/demo.py`）：
-
-```
-========================================================================
-STEP 1  全量测试 (pytest tests -q)
-========================================================================
-184 passed in 6.03s
-
-========================================================================
-STEP 3  一次真实 agent loop：主模型 401 -> 备用模型接管（离线假 provider）
-========================================================================
-路由层日志（logger=gaoclaw.ai.router）：
-  WARNING | route attempt=1/2 model=demo/flaky-primary result=retry reason=auth delivered=false elapsed_ms=0.0
-  INFO    | route attempt=2/2 model=demo/stable-backup result=success reason=- delivered=- elapsed_ms=0.0
-
-路由调用顺序（按 model.id 记录）：
-  flaky-primary -> stable-backup -> flaky-primary -> stable-backup
-
-最终进入消息历史的 AssistantMessage：
-  model=stable-backup  provider=demo   stop_reason=toolUse  error=None cost=$0.001440
-      tool_call: ['echo']
-  model=stable-backup  provider=demo   stop_reason=stop     error=None cost=$0.002020
-      text: 演示完成：备用模型已接管这次对话。
-```
-
-单独看某一份产物：
-
-```powershell
-.\.venv\Scripts\python.exe -m coding_agent.trace_report --file "$env:TEMP\gaoclaw-demo\trace.jsonl"
-.\.venv\Scripts\python.exe -m coding_agent.usage_report --by session --file "$env:TEMP\gaoclaw-demo\usage.jsonl"
-```
-
-`--by` 支持 `model` / `day` / `session` 三个维度。
-
-在真实使用中开 trace：`$env:GAOCLAW_TRACE = "1"`，或给 CLI 加 `--trace`。
-
-## 测试与 CI
-
-```powershell
-.\.venv\Scripts\python.exe -m pytest tests -q
-```
-
-实测输出：
-
-```
-184 passed in 6.03s
-```
-
-- 184 个测试，零告警（`pytest -q` 无 warning 汇总行）。
-- `.github/workflows/ci.yml`：GitHub Actions 矩阵覆盖 **Python 3.10 / 3.11 / 3.12**，每次 push 到 `main` 与每个 PR 都跑 `pytest tests -q`。
-
-测试分布（按关注点）：路由与故障转移 41 个；可观测性与配置 78 个（`test_trace` / `test_usage_ledger` / `test_pricing` / `test_usage_report` / `test_model_catalog`）；其余覆盖 agent loop、会话持久化、工具、CLI、MCP、IM。
+配套的中文逐层讲解在 [`docs/00_文件总览.md`](docs/00_文件总览.md)，设计取舍的深版在 [`docs/DESIGN.md`](docs/DESIGN.md)。
 
 ## 项目结构
+
+只列关键文件（仓库共 126 个文件，其中 `src/` 57 个 `.py`、`tests/` 17 个 `.py`；完整清单见 [`docs/00_文件总览.md`](docs/00_文件总览.md)）：
 
 ```
 GaoClaw/
 ├── models.yaml                  # 模型目录 + routing 段（改模型只改这里）
 ├── pyproject.toml               # 依赖、4 个控制台入口、pytest 配置
 ├── .github/workflows/ci.yml     # 三版本测试矩阵
-├── dev.ps1 / dev.sh             # 本地启动脚本
+├── dev.ps1 / dev.sh             # 本地启动脚本（cli / im 两种模式）
 ├── scripts/
-│   ├── demo.ps1                 # 一键演示（离线）
+│   ├── demo.ps1                 # 一键演示（离线、不需要 key）
 │   └── demo.py                  # 演示主体：假 provider + 真实链路
 ├── src/
 │   ├── ai/                      # 第 1 层：统一 LLM 接口
 │   │   ├── types.py             #   消息 / 模型 / 工具核心数据结构
 │   │   ├── model_catalog.py     #   models.yaml 加载、校验、缓存、reload
-│   │   ├── models.py            #   兼容层，转发到 model_catalog
-│   │   ├── pricing.py           #   成本核算（美元/百万 token）
+│   │   ├── pricing.py           #   成本核算（美元 / 百万 token）
 │   │   ├── usage.py             #   用量账本（JSONL 追加写）
 │   │   ├── router.py            #   多模型路由与故障转移
 │   │   ├── stream.py            #   stream / stream_simple 统一入口
-│   │   ├── event_stream.py      #   异步事件流封装
-│   │   ├── api_registry.py      #   Provider 注册与查找
 │   │   ├── overflow.py          #   Token 溢出粗算
 │   │   └── providers/           #   anthropic.py / openai_compatible.py
 │   ├── agent_core/              # 第 2 层：编排内核
@@ -402,42 +500,80 @@ GaoClaw/
 │       └── memory.py            #   长期记忆
 ├── tests/                       # 184 个测试
 ├── examples/                    # 从简到繁的示例脚本
-└── docs/
-    ├── 00_文件总览.md            # 教学文档总览
-    ├── 01_AI统一接口层/ … 04_IM飞书桥接层/
-    ├── DESIGN.md                # 设计取舍（深版）
-    └── RESUME.md                # 简历文案 + 面试问答 + 诚实边界
+└── docs/                        # 逐层教学文档 + DESIGN.md
 ```
 
-## 设计取舍
+四个控制台入口（`pip install -e` 后可用）：
 
-只列结论，展开见 [`docs/DESIGN.md`](docs/DESIGN.md)。
+```powershell
+Get-ChildItem .venv\Scripts\gaoclaw* | Select-Object -ExpandProperty Name
+```
 
-| 决策 | 为什么 | 否掉的替代方案 |
-|------|--------|----------------|
-| 模型表放 YAML | 换模型/换网关是运维动作，不该走发版 | 硬编码（原状）、数据库（为 4 条记录引入迁移和连接） |
-| 成本算在 provider 层 | 旁路调用（上下文压缩摘要）也走 provider，算在 session 层会漏 | session 层记账 |
-| `total_tokens` 显式定义 | `input + output + cache_read + cache_write`，避免各家口径不同 | 直接用上游 `total_tokens` |
-| trace 挂在事件总线 | 内核零改动，采集失败不影响主流程 | 在 agent_loop 里插埋点 |
-| 故障转移靠观察事件流 | provider 把异常吞进了 `error` 事件，`try/except` 抓不到 | 包一层 `try/except` |
-| 已交付内容绝不重试 | 用户看到重复输出 / 工具被重复执行，比报错更糟 | 无条件重试 |
-| 退避在内部 task 里 | `stream()` 是同步返回事件流的，阻塞它会卡住调用方 | 在调用方 await 退避 |
-| 账本默认全局 | 成本是账号级问题，跨项目看才有意义 | 工作区级账本 |
+```
+gaoclaw-im.exe
+gaoclaw-trace.exe
+gaoclaw-usage.exe
+gaoclaw.exe
+```
 
-刻意没做（YAGNI）：真沙箱、多智能体编排、Eval Harness、跨调用熔断。
+运行时依赖只有 **`httpx` + `pyyaml`** 两个；飞书 SDK `lark-oapi` 是可选 extra（`pip install -e ".[feishu]"`）。
 
 ## 已知边界
 
-- 不是生产级框架：没有真沙箱（`bash` 工具靠正则黑名单，不是隔离），没有多租户隔离。
-- 单机账本：JSONL 追加写 + 线程锁，够单机用，不是分布式计量。
-- 首字节后超时不再转移：这是「不重复输出」的代价，详见 `docs/DESIGN.md`。
-- 飞书桥接需要真实飞书应用凭据，离线无法端到端验证。
+诚实列清楚，避免你踩进去才发现。**这不是生产级框架，是一个用来学习和演示的工程。**
 
-## 文档
-
-| 文档 | 内容 |
+| 边界 | 说明 |
 |------|------|
-| [`docs/00_文件总览.md`](docs/00_文件总览.md) | 教学文档总览与阅读路线 |
-| [`docs/01_AI统一接口层/`](docs/01_AI统一接口层/) … [`docs/04_IM飞书桥接层/`](docs/04_IM飞书桥接层/) | 逐层讲解（上游教学文档，已同步品牌与现状） |
-| [`docs/DESIGN.md`](docs/DESIGN.md) | 设计取舍：为什么这么做、否掉了什么 |
-| [`docs/RESUME.md`](docs/RESUME.md) | 简历文案（中/英）、面试问答、诚实边界 |
+| **`bash` 不是沙箱** | 靠正则黑名单（`_is_dangerous_bash_command` + `bash_block_patterns`）挡 `rm -rf /` 这类字符串，**挡不住**脚本里的等价破坏、`python -c "..."`、编码混淆。`allow_dangerous=true` 直接放行。 |
+| **无多租户** | 没有租户隔离，账本是账号级的。 |
+| **无分布式追踪** | trace 是单进程 JSONL，不是 OpenTelemetry，跨服务链路不串。 |
+| **成本会低估** | 旁路调用（上下文压缩摘要走 `_llm_summary → complete_simple`）不产生 Agent 事件，因此**既不进 trace 也不进账本**。`pricing.estimate_cost` 算得出这笔钱，但没有任何调用方写它。 |
+| **首字节后不转移** | 一旦有内容交付下游就不再重试——这是"不重复输出"的代价。上游在首字节后超时，用户会看到半截输出加一个错误，而不是无缝切换。 |
+| **无跨调用熔断** | `max_attempts` 只是**单次调用内**的尝试预算。上游持续故障时，每个新请求都会先撞一次主模型，每次都付一遍超时 / 限流的时间成本。 |
+| **飞书桥接未离线验证** | 需要真实飞书应用凭据，离线跑不了端到端。 |
+| **账本无轮转** | `usage.jsonl` 与 `trace.jsonl` 都是无界追加，长期使用会一直长。 |
+
+以上待办按优先级列在 [ROADMAP.md](ROADMAP.md)，设计取舍的完整推演（为什么这么做、否掉了什么）在 [`docs/DESIGN.md`](docs/DESIGN.md)。
+
+## 路线图 · 贡献 · 许可证
+
+### 路线图
+
+[ROADMAP.md](ROADMAP.md) 按优先级和难度（简单 / 中等 / 困难）排列待办，已完成项打勾。**它不是承诺书**：优先级会随 Issue 和实际使用反馈调整，动代码之前先改那里。
+
+当前 P0 是**成本账本的准确性**——先把"已宣称的能力"做对：补旁路调用记账、让失败尝试也留痕。
+
+### 贡献
+
+欢迎 PR 和 Issue。动手前请读 [CONTRIBUTING.md](CONTRIBUTING.md)；行为准则见 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)；安全问题请按 [SECURITY.md](SECURITY.md) 私下报告，不要开公开 Issue。
+
+最低门槛很明确：**`pytest tests -q` 必须 184 passed 且零告警**，CI 会在 Python 3.10 / 3.11 / 3.12 三个版本上各验一遍。
+
+### 许可证与致谢
+
+本项目采用 [Apache License 2.0](LICENSE)。
+
+**重要边界**：上游 XingClaw v0.2.0 **没有任何许可证文件**（无 `LICENSE`、无 `COPYING`、无 `NOTICE`）。在缺少授权声明的情况下，其原始代码的版权仍归原作者所有（"all rights reserved"）。
+
+因此 **Apache-2.0 只覆盖 GaoClaw 新增和修改的代码**，不覆盖未修改的 XingClaw 代码，也不应被理解为对该部分代码授予任何权利。完整说明见 [NOTICE](NOTICE)。
+
+## 来源披露
+
+**四层骨架改造自 XingClaw v0.2.0 —— 一个公开的中文教学项目**（逐层讲解如何用 Python 搭 AI 编程助手）。
+
+来自上游的部分：四层目录结构（`src/ai/`、`src/agent_core/`、`src/coding_agent/`、`src/im/`）、统一 LLM 接口、Agent 主循环、工具协议、事件总线、内置工具、会话持久化、扩展 / Skill / MCP 机制、飞书桥接，以及 `docs/01` 到 `docs/04` 的教学文档。
+
+GaoClaw 新增或修改的部分（[NOTICE](NOTICE) 里有逐项清单）：
+
+| 模块 | 内容 |
+|------|------|
+| `models.yaml` + `src/ai/model_catalog.py` | 配置驱动模型目录 |
+| `src/ai/pricing.py` | 成本核算 |
+| `src/ai/usage.py` | 用量账本 |
+| `src/ai/router.py` | 多模型路由与故障转移 |
+| `src/coding_agent/trace.py` + `trace_report.py` | 结构化追踪 |
+| `src/coding_agent/usage_report.py` | 成本报表 CLI |
+
+此外还有品牌收敛（运行时目录 `.xingclaw` → `.gaoclaw`）、四个控制台入口、报告类 CLI 的 UTF-8 输出、CI 矩阵，以及前述 5 个测试与 1 个真 bug 的修复。
+
+把来源写清楚不是减分项——真正会被追问的是"**哪部分是你想出来的**"。所以本文档对每一项能力都标了文件和测试位置，你可以自己去核对。
